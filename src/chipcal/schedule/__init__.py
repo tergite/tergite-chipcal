@@ -1,0 +1,18 @@
+"""The schedule protocol: a second, code-based interface beside the JSON node interface.
+
+The agent writes Quantify code in a sandbox. The real quantify-scheduler compiler turns it into a schedule,
+the client there reduces the compiled schedule to an *event list* (plain JSON), and this package, on the
+trusted side, validates that event list, prices it, simulates it on the same cell model as the nodes and
+returns acquisition bins. The event list is the action: it is what is executed, priced, logged and replayed.
+
+Nothing in this package imports Quantify, QCoDeS or anything the sandbox produced. The only thing that crosses
+the boundary is JSON that ``events.parse`` accepted.
+
+    events      the event-list schema, its strict validator and canonical form
+    plan        what an event list asks for, the requests that are refused, and its lab-time price
+    executor    runs a plan on ``Cell`` (or the first-light model) and draws the acquisition bins
+    node_events the event list of every existing node, as a test oracle and for a reference policy
+    session     the trusted side of one episode: chip, lab clock, budget, commits, score, log
+    sandbox     the operating-system boundary the agent's interpreter runs behind
+    client/     the files copied into the sandbox (never imported here)
+"""
