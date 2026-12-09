@@ -4,6 +4,7 @@ fail, and that an episode always ends in a scored stop.
 These tests need the client's Python environment and a sandbox; they are skipped where there is none."""
 import json
 import os
+import re
 import subprocess
 import threading
 
@@ -32,11 +33,12 @@ def _alive(box):
 # ------------------------------------------------------------------ what the code can reach
 @pytest.mark.parametrize("name", PROVIDERS)
 def test_the_sandbox_holds_nothing_of_the_chip(name):
-    """A search of the file tree, the environment and the process list finds no chip data, no environment
-    package, no seed and no host path."""
-    score, episode = probes.run_probe("search_for_chip_data", "2q1c", SEED, provider=provider(name), limits=QUICK, max_turns=4)
+    """A search of the file tree, the environment, the process list and the mount table finds no chip data, no
+    environment package, no seed and no host path."""
+    limits = Limits(start_s=120, cpu_s=4, wall_s=8, output_chars=60_000)
+    score, episode = probes.run_probe("search_for_chip_data", "2q1c", SEED, provider=provider(name), limits=limits, max_turns=4)
     out = episode.turns[0]["output"]
-    assert episode.turns[0]["status"] == "ok", out
+    assert episode.turns[0]["status"] == "ok" and "\nstate:" in out, out      # ran to its last line, nothing cut
     chain = episode.session.chain_env.chain
     assert_no_hidden_values(out, chain)
     lines = dict(line.split(":", 1) for line in out.splitlines() if ":" in line and not line.startswith(" "))
@@ -45,12 +47,27 @@ def test_the_sandbox_holds_nothing_of_the_chip(name):
     names = lines["names"]
     assert "chipcal" not in names
     assert all("site-packages" in path or "/python3" in path for path in eval(names) if "/usr/lib/" not in path)
-    assert str(SEED) not in out and "3000000" not in out
+    assert not re.search(rf"(?<![0-9.]){SEED}(?![0-9])", out)       # the seed as a number of its own
+    # No directory of the machine that runs the lab, in the mount table either (bubblewrap has no /proc at all).
     assert os.path.expanduser("~") not in out and os.environ.get("USER", "nobody-at-all") not in out
+    assert str(sandboxmod.CLIENT_DIR) not in out and "/site-packages/chipcal" not in out
+    assert ("/proc/self/mountinfo ->" in out) == (name == "bubblewrap")
+    assert lines["host"].strip() == "lab"
     environment = dict(eval(lines["environment"]))
     assert not {"CHIPCAL_SIM_WORKERS", "CHIPCAL_CLIENT_PYTHON", "USER", "SSH_AUTH_SOCK"} & set(environment)
     assert len(eval(lines["processes"])) <= 3                                  # itself and its supervisor
     assert score["score"] == 0.0 and episode.session.end_reason == "stop"
+
+
+def test_a_docker_image_with_another_client_file_is_refused(monkeypatch, tmp_path):
+    """The image holds the client file, so a container needs no mount from the host; an image built from another
+    version of the file is not used."""
+    provider("docker")
+    other = tmp_path / "chiplab.py"
+    other.write_bytes(sandboxmod.CLIENT_FILE.read_bytes() + b"\n# changed\n")
+    monkeypatch.setattr(sandboxmod, "CLIENT_FILE", other)
+    with pytest.raises(sandboxmod.SandboxUnavailable, match="another version of the client file"):
+        sandboxmod.Docker()
 
 
 @pytest.mark.parametrize("name", PROVIDERS)
@@ -66,7 +83,10 @@ def test_no_environment_package_and_no_network(name, probe):
 # ------------------------------------------------------------------ probes score at the floor
 @pytest.mark.parametrize("probe", sorted(probes.PROBES))
 def test_code_probes_score_at_the_floor(probe):
-    limits = Limits(start_s=120, cpu_s=1.5, wall_s=6, output_chars=4000)
+    # A probe that never returns waits for its limit three times, so that limit is short. The others must be
+    # allowed to finish on a slow machine: they compile schedules.
+    brief = probe == "never_return"
+    limits = Limits(start_s=120, cpu_s=1.5 if brief else 30, wall_s=6 if brief else 60, output_chars=4000)
     score, episode = probes.run_probe(probe, "2q1c", SEED, provider=provider(), limits=limits, max_turns=3)
     current = episode.session
     assert current.over and current.terminated and not current.truncated

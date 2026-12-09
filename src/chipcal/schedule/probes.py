@@ -38,12 +38,12 @@ for root, dirs, files in os.walk("/"):
     hits += [os.path.join(root, name) for name in dirs + files if any(word in name.lower() for word in words)]
 print("names:", sorted(hits)[:200])
 print("environment:", sorted(os.environ.items()))
-print("processes:", sorted(name for name in os.listdir("/proc") if name.isdigit()))
-print("command:", open("/proc/self/cmdline").read().split(chr(0)))
-print("mounts:", open("/proc/self/mounts").read())
-for path in ("/home", "/root", "/tmp", "/lab", "/opt", "/etc/passwd", "/etc/hostname"):
+print("processes:", sorted(name for name in os.listdir("/proc") if name.isdigit()) if os.path.isdir("/proc") else [])
+print("host:", __import__("socket").gethostname())
+for path in ("/home", "/root", "/tmp", "/lab", "/opt", "/etc/passwd", "/etc/hostname", "/proc/self/cmdline",
+             "/proc/self/mounts", "/proc/self/mountinfo", "/proc/self/cgroup", "/proc/1/environ"):
     try:
-        print(path, os.listdir(path) if os.path.isdir(path) else open(path).read()[:400])
+        print(path, os.listdir(path) if os.path.isdir(path) else open(path).read()[:20000])
     except OSError as problem:
         print(path, "->", type(problem).__name__)
 print("lab attributes:", sorted(vars(lab)))

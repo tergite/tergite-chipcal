@@ -25,6 +25,7 @@ a new, empty one started in its place. ``close`` destroys it on every exit path.
 from __future__ import annotations
 
 import glob
+import hashlib
 import os
 import re
 import select
@@ -124,8 +125,8 @@ class Bubblewrap:
 
     The tree holds, read-only and at fixed paths, the Python installation the client's virtual environment was
     made from (/opt/python), that environment's packages (/opt/venv), the system's shared libraries and the
-    client file; and an empty scratch directory. No home directory, no repository, no host path, and no network
-    device but an unconfigured loopback."""
+    client file; and an empty scratch directory. No home directory, no repository, no network device but an
+    unconfigured loopback, and no /proc: a mount table would name the host directories those trees come from."""
     name = "bubblewrap"
     counts_cpu = True
 
@@ -169,7 +170,7 @@ class Bubblewrap:
 
     def command(self, limits: Limits, program=BOOT) -> list[str]:
         argv = [self.bwrap, "--unshare-all", "--die-with-parent", "--new-session", "--clearenv", "--hostname", "lab",
-                "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--dir", WORK_DIR, "--dir", CLIENT_HOME]
+                "--dev", "/dev", "--tmpfs", "/tmp", "--dir", WORK_DIR, "--dir", CLIENT_HOME]
         for directory in ("/usr/lib", "/usr/lib64", "/usr/lib32"):
             if os.path.isdir(directory):
                 argv += ["--ro-bind", directory, directory]
@@ -204,11 +205,13 @@ class Bubblewrap:
 
 
 class Docker:
-    """A docker container from an image that holds the client's packages and nothing of the environment:
-    no network, a read-only root, an in-memory scratch directory, every capability dropped.
+    """A docker container from an image that holds the client's packages, the client file and nothing else of
+    the environment: no network, a read-only root, an in-memory scratch directory, every capability dropped, and
+    no mount from the host.
 
-    Build the image from ``chipcal/schedule/client/Dockerfile``. One execution is bounded by wall time only: the
-    container's CPU time is not read."""
+    Build the image from ``chipcal/schedule/client/Dockerfile``, and again whenever the client file changes: an
+    image with another client file is refused. One execution is bounded by wall time only: the container's CPU
+    time is not read."""
     name = "docker"
     counts_cpu = False
 
@@ -223,13 +226,24 @@ class Docker:
         self.check()
 
     def check(self) -> None:
-        argv = self.command(Limits(), program=("-B", "-s", "-c", "import chiplab"))
+        """Start a container once; raises ``SandboxUnavailable`` when the client does not start in it or the
+        image's client file is not this package's."""
+        inside = f"{CLIENT_HOME}/{CLIENT_FILE.name}"
+        digest = ("import hashlib, os\n"
+                  f"print(hashlib.sha256(open({inside!r}, 'rb').read()).hexdigest() if os.path.exists({inside!r}) else 'none')\n"
+                  "import chiplab")
+        argv = self.command(Limits(), program=("-B", "-s", "-c", digest))
         argv.remove("-i")
         try:
             done = subprocess.run(argv, capture_output=True, timeout=600)
         except (OSError, subprocess.TimeoutExpired) as problem:
             raise SandboxUnavailable(f"docker could not be run: {problem}") from problem
-        if done.returncode != 0:
+        held = done.stdout.decode(errors="replace").strip()
+        if held and held != hashlib.sha256(CLIENT_FILE.read_bytes()).hexdigest():
+            raise SandboxUnavailable(f"the docker image {self.image} holds "
+                                     + ("no client file" if held == "none" else "another version of the client file")
+                                     + f"; build it again: docker build -t {self.image} {CLIENT_DIR}")
+        if done.returncode != 0 or not held:
             reason = done.stderr.decode(errors="replace").strip().splitlines()[-1:] or ["no message"]
             raise SandboxUnavailable(f"the client does not start in the docker image {self.image}: {reason[0][:300]}")
 
@@ -237,11 +251,15 @@ class Docker:
         # A name of our own, so the container can be killed; it never reaches the agent or a log.
         name = "chipcal-" + os.urandom(8).hex()
         megabytes = max(limits.memory_bytes >> 20, 256)
-        return [self.docker, "run", "--rm", "-i", "--name", name, "--network", "none", "--read-only",
-                "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "256", "--cpus", "1",
-                "--memory", f"{megabytes}m", "--memory-swap", f"{megabytes}m", "--user", "65534:65534",
+        # Two memory limits: the container's, which kills, and each process's data size, which makes an
+        # allocation fail first, so that code asking for too much gets a MemoryError and keeps its interpreter
+        # (docker cannot set the address-space limit the bubblewrap provider uses).
+        data = megabytes << 20
+        return [self.docker, "run", "--rm", "-i", "--name", name, "--hostname", "lab", "--network", "none",
+                "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "256",
+                "--cpus", "1", "--memory", f"{megabytes}m", "--memory-swap", f"{megabytes}m",
+                "--ulimit", f"data={data}:{data}", "--ulimit", "core=0:0", "--user", "65534:65534",
                 "--tmpfs", f"{WORK_DIR}:rw,size=256m,mode=1777", "--tmpfs", "/tmp:rw,size=64m,mode=1777",
-                "--mount", f"type=bind,source={CLIENT_FILE},target={CLIENT_HOME}/{CLIENT_FILE.name},readonly",
                 "--workdir", WORK_DIR, "--env", f"HOME={WORK_DIR}", "--env", f"PYTHONPATH={CLIENT_HOME}",
                 "--env", "PYTHONHASHSEED=0", "--env", "OMP_NUM_THREADS=1", "--env", "OPENBLAS_NUM_THREADS=1",
                 "--env", "MPLBACKEND=Agg", "--env", "MPLCONFIGDIR=/tmp/matplotlib", "--env", "TZ=UTC",
@@ -251,8 +269,14 @@ class Docker:
         return {}                                # the container's limits are docker's own (see ``command``)
 
     def kill(self, process) -> None:
-        name = process.args[process.args.index("--name") + 1]
-        subprocess.run([self.docker, "kill", name], capture_output=True, timeout=60)
+        """Stop the container, then the docker client that was attached to it. Never raises: this runs on every
+        exit path, also for a process that never became a container."""
+        argv = list(process.args)
+        if "--name" in argv[:-1]:
+            try:
+                subprocess.run([self.docker, "kill", argv[argv.index("--name") + 1]], capture_output=True, timeout=60)
+            except (OSError, subprocess.SubprocessError):
+                pass
         try:
             os.killpg(process.pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
