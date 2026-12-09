@@ -236,6 +236,60 @@ except lab.Rejected as problem:
     assert current.counters["rejected"] == rejected + 1 and current.chain_env.total_time == failed
 
 
+def test_a_failure_is_shown_with_the_exceptions_that_led_to_it(prepared):
+    """As Python prints it: a library often says how to fix a failure in the exception it raised first."""
+    current, box = prepared
+    out = run(box, current, """
+try:
+    {}["missing"]
+except KeyError as problem:
+    raise ValueError("outer") from problem
+""")
+    assert out.status == "error"
+    first, last = out.output.index("KeyError: 'missing'"), out.output.index("ValueError: outer")
+    assert first < out.output.index("The above exception was the direct cause of the following exception:") < last
+    hidden = run(box, current, """
+try:
+    {}["missing"]
+except KeyError:
+    raise ValueError("alone") from None
+""")
+    assert hidden.status == "error" and "KeyError" not in hidden.output and "ValueError: alone" in hidden.output
+
+
+def test_the_pinned_compiler_refuses_a_long_schedule_and_says_how_to_go_on(prepared):
+    """quantify-scheduler 0.21.2 checks the 4 ns grid on a schedule's duration times its repetitions, where
+    rounding has grown past its tolerance for a long sweep. The lab leaves the compiler as it is: the code sees
+    the library's own message, and the library's own remedy works."""
+    current, box = prepared
+    before = current.counters["requests"]
+    sweep = IMPORTS + """
+def sweep(points, repetitions):
+    s = Schedule("sweep", repetitions=repetitions)
+    s.add_resource(ClockResource(name="c0.cz", freq=3.9e9))
+    for i in range(points):
+        s.add(Reset("q0", "q1"))
+        s.add(X("q0"))
+        s.add(SetClockFrequency(clock="c0.cz", clock_freq_new=3.9e9 + 1e5*i))
+        s.add(SoftSquarePulse(amp=0.1, duration=200e-9, port="c0:fl", clock="c0.cz"))
+        s.add(Measure("q0", "q1", acq_index=i))
+    return s
+"""
+    assert run(box, current, sweep + "lab.compile(sweep(200, 64))\nprint('compiled')").output.strip() == "compiled"
+    long = run(box, current, "lab.compile(sweep(200, 4096))")
+    assert long.status == "error" and "NcoOperationTimingError" in long.output
+    assert "GRID_TIME_TOLERANCE_TIME" in long.output                     # the library's hint, from the first exception
+    eased = run(box, current, """
+import quantify_scheduler.backends.qblox.constants as constants
+constants.GRID_TIME_TOLERANCE_TIME = 1.1e-2
+lab.compile(sweep(200, 4096))
+print("compiled")
+constants.GRID_TIME_TOLERANCE_TIME = 1.1e-3
+""")
+    assert eased.status == "ok" and eased.output.strip() == "compiled"
+    assert current.counters["requests"] == before                        # compiling costs nothing
+
+
 def test_the_client_extra_pins_what_the_sandbox_installs():
     """One pin list in two places: the ``client`` extra and the requirements file the sandbox is built from."""
     import re

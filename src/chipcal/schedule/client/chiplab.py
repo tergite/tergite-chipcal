@@ -580,6 +580,46 @@ class _Capture(io.TextIOBase):
         return "".join(self.parts)
 
 
+_CAUSE = "The above exception was the direct cause of the following exception:"
+_CONTEXT = "During handling of the above exception, another exception occurred:"
+
+
+def _frames(error):
+    """The traceback of one exception from the cell's own first line on; a long one keeps its two ends."""
+    frames = traceback.extract_tb(error.__traceback__)
+    first = next((n for n, frame in enumerate(frames) if frame.filename == "<cell>"), len(frames))
+    lines = traceback.format_list(frames[first:])                # none for code that does not parse
+    if len(lines) > 12:
+        lines = lines[:4] + [f"  ... {len(lines) - 10} more frames ...\n"] + lines[-6:]
+    return lines
+
+
+def format_error(error, earlier=3):
+    """What Python prints for an exception nobody caught, without the frames above the cell: first the exceptions
+    that led to it, oldest first and joined by Python's own two sentences, then the exception itself. A library
+    often says how to fix a failure in the exception it raised first."""
+    chain, seen = [(error, None)], {id(error)}
+    while len(chain) <= earlier:
+        current = chain[-1][0]
+        before, link = current.__cause__, _CAUSE
+        if before is None and not current.__suppress_context__:
+            before, link = current.__context__, _CONTEXT
+        if before is None or id(before) in seen:
+            break
+        seen.add(id(before))
+        chain.append((before, link))
+    parts = []
+    for index in range(len(chain) - 1, -1, -1):
+        one, link = chain[index]
+        lines = _frames(one)
+        if lines or index == 0:
+            parts.append("Traceback (most recent call last):\n" + "".join(lines))
+        parts.append("".join(traceback.format_exception_only(type(one), one)))
+        if index:
+            parts.append(f"\n{link}\n\n")
+    return "".join(parts)
+
+
 def run_cell(code, namespace, limit):
     """Execute one piece of the agent's code like a notebook cell. Returns (ok, printed text, truncated)."""
     capture = _Capture(limit)
@@ -599,15 +639,7 @@ def run_cell(code, namespace, limit):
         if isinstance(error, SystemExit) and not isinstance(error.code, str) and not error.code:
             ok = True
         else:
-            # The traceback from the cell's own first line on; a long one keeps its two ends.
-            frames = traceback.extract_tb(error.__traceback__)
-            first = next((n for n, frame in enumerate(frames) if frame.filename == "<cell>"), len(frames))
-            frames = frames[first:]                 # none for code that does not parse
-            lines = traceback.format_list(frames)
-            if len(lines) > 12:
-                lines = lines[:4] + [f"  ... {len(lines) - 10} more frames ...\n"] + lines[-6:]
-            capture.write("Traceback (most recent call last):\n" + "".join(lines)
-                          + "".join(traceback.format_exception_only(type(error), error)))
+            capture.write(format_error(error))
     finally:
         sys.stdout, sys.stderr = saved
     return ok, capture.text(), capture.truncated
