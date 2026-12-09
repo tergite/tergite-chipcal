@@ -246,3 +246,13 @@ def test_the_client_extra_pins_what_the_sandbox_installs():
     listed = dict(re.findall(r'"([A-Za-z0-9_.-]+)==([A-Za-z0-9_.-]+)"', extra))
     assert listed == pins()
     assert listed["quantify-scheduler"] == "0.21.2" and listed["qblox-instruments"] == "0.14.2"
+
+
+def test_the_client_knows_the_labs_request_size():
+    """The client cannot import the environment, so it carries a copy of the one cap it checks before sending."""
+    import re
+
+    from chipcal.schedule import events as ev
+    from chipcal.schedule.sandbox import CLIENT_FILE
+    stated = re.search(r"^REQUEST_BYTES = ([0-9_]+)", CLIENT_FILE.read_text(), re.MULTILINE).group(1)
+    assert int(stated) == ev.CAPS.request_bytes

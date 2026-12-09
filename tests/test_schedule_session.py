@@ -18,7 +18,7 @@ from chipcal.schedule import session as sessionmod
 from chipcal.schedule.session import Session, replay
 from chipcal.sim.realism import RealismProfile
 
-from schedule_episodes import commit_gate, discover, node_request, scan_request, session, turn
+from schedule_episodes import commit_gate, discover, found, node_request, scan_request, session, turn
 from schedule_helpers import chip, frozen_seeds
 from test_env import assert_no_hidden_values
 from test_schedule_executor import S, node_actions
@@ -64,6 +64,42 @@ def test_first_light_scans_match_the_json_interface(tier, seed):
     assert len(scans) == 3*len(current.chain_env.qubit_labels())
     assert current.chain_env.discovery.committed == mirror.discovery.committed
     assert current.chain_env.discovery.evidence.keys() == mirror.discovery.evidence.keys()
+
+
+def test_the_largest_first_light_scan_is_accepted_and_answered_promptly():
+    """1001 frequencies at five drive amplitudes: 25 000 events. The node answers in milliseconds; the event list
+    must not take minutes (planning it once looked at every event for every point)."""
+    import time
+    current, mirror = session(), mirror_of()
+    ce = current.chain_env
+    qubit = ce.qubit_labels()[0]
+    centre = round(float(ce.discovery._truth[qubit]["readout"])/1e6)*1e6 + 2e6
+    action, listing, request = scan_request(current, qubit, "readout", centre)
+    assert turn(current, request)[0]["ok"]
+    value = found(ce, qubit, "readout")
+    assert turn(current, {"op": "commit_frequency", "qubit": qubit, "transition": "readout", "frequency_hz": value})[0]["ok"]
+    for name, hz in listing.doc["settings"]["lo_hz"].items():
+        channel = mirror.discovery.feedline[qubit] if name.startswith("readout:") else name
+        if mirror.discovery.lo[channel] != hz:
+            mirror.step({"configure_lo": {"channel": channel, "frequency_hz": hz}})
+    mirror.step(action)
+    mirror.step({"qubit": qubit, "commit_frequency": {"transition": "readout", "frequency_hz": value}})
+    centre = round(float(ce.discovery._truth[qubit]["f01"])/1e6)*1e6 + 2e6
+    action, listing, request = scan_request(current, qubit, "f01", centre, span=4e8, count=1001, shots=512)
+    line = ev.dumps(request)
+    current.begin_turn()
+    start = time.perf_counter()
+    reply = json.loads(current.handle_line(line))
+    taken = time.perf_counter() - start
+    current.end_turn()
+    assert reply["ok"] and len(reply["bins"][0]) == 5005
+    assert taken < 20, f"{taken:.1f} s for the largest first-light scan"
+    for name, hz in listing.doc["settings"]["lo_hz"].items():
+        if not name.startswith("readout:") and mirror.discovery.lo[name] != hz:
+            mirror.step({"configure_lo": {"channel": name, "frequency_hz": hz}})
+    result = mirror.step(action)                                              # and it is the node's scan
+    assert not result.info.get("invalid")
+    assert np.array_equal(listing.arrays(reply["bins"])[qubit].real, np.asarray(result.dataset.signal.values))
 
 
 def test_cell_requests_match_the_json_interface_shot_for_shot():

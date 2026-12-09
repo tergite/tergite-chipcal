@@ -66,13 +66,14 @@ class Rejected(ValueError):
 @dataclass(frozen=True)
 class Caps:
     """Size limits of one request. They bound the work a request can cause before anything is simulated."""
-    request_bytes: int = 4_000_000
+    request_bytes: int = 16_000_000         # the node grammar's largest sweeps are 6 to 7 MB as hand-built lists
     events: int = 100_000
     loop_depth: int = 4
     waveforms: int = 1024
     waveform_samples: int = 16_384          # one waveform; the sequencer's waveform memory
     total_samples: int = 1_048_576          # all waveforms of a request
-    bins: int = 5_000                       # acquisitions in one repetition; the node grammar's point cap
+    bins: int = 10_000                      # acquisitions in one repetition: both qubits of the node grammar's
+                                            # 5000 points (a first-light scan has at most 1001 x 5)
     repetitions: int = 8_192                # of the schedule or of one loop
     schedule_ns: int = 20_000_000_000       # one repetition of the schedule
     dc_values: int = 101

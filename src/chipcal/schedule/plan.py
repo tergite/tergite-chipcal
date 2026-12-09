@@ -21,7 +21,7 @@ refused otherwise. Section "Requests a node never made" of docs/schedule-protoco
 from __future__ import annotations
 
 import math
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -229,10 +229,17 @@ def _refuse(message):
     raise Rejected(message)
 
 
-def _waveform_peak(doc, event):
-    peak = max(abs(s) for s in doc["waveforms"][event["wf"]])
+def _waveform_peak(doc, event, peaks=None):
+    """The largest amplitude of a pulse. ``peaks`` caches the peak of each waveform of ``doc`` between calls."""
+    peaks = {} if peaks is None else peaks
+
+    def peak_of(index):
+        if index not in peaks:
+            peaks[index] = max(abs(s) for s in doc["waveforms"][index])
+        return peaks[index]
+    peak = peak_of(event["wf"])
     if "wf_q" in event:
-        peak = math.hypot(peak, max(abs(s) for s in doc["waveforms"][event["wf_q"]]))
+        peak = math.hypot(peak, peak_of(event["wf_q"]))
     return abs(event["gain"])*peak
 
 
@@ -343,7 +350,7 @@ class _Reader:
     def _tones(self):
         """Merge voltage offsets and untagged pulses on a readout or drive line into tones (start, stop, hz,
         amplitude). An offset is on until the next offset of that port."""
-        pieces, level = {}, {}
+        pieces, level, peaks = {}, {}, {}
         for e in self.flat:
             if e["op"] == "offset":
                 if e["family"] == "fl":
@@ -356,7 +363,7 @@ class _Reader:
                     level[e["port"]] = (e["t"], e["hz"], amplitude, e["scope"], e["clock"])
             elif e["op"] == "play" and e["family"] != "fl" and "gate" not in e:
                 pieces.setdefault(e["port"], []).append((e["t"], e["t"] + e["duration_ns"], e["hz"],
-                                                         _waveform_peak(self.doc, e), e["scope"], e["clock"]))
+                                                         _waveform_peak(self.doc, e, peaks), e["scope"], e["clock"]))
         if level:
             _refuse(f"port {sorted(level)[0]}: a voltage offset is left on at the end of the schedule")
         self.tones = {}
@@ -374,22 +381,36 @@ class _Reader:
                                    "stop": stop, "hz": hz, "amplitudes": {round(amplitude, 12)}, "scope": scope,
                                    "clock": clock})
             self.tones[port] = merged
-        running = sorted((t["t"], t["stop"], t["clock"]) for port in self.tones.values() for t in port)
+        self._starts = {port: [t["t"] for t in merged] for port, merged in self.tones.items()}
+        running = {}
+        for merged in self.tones.values():
+            for tone in merged:
+                running.setdefault(tone["clock"], []).append((tone["t"], tone["stop"]))
+        running = {clock: sorted(spans) for clock, spans in running.items()}
+        starts = {clock: [start for start, _ in spans] for clock, spans in running.items()}
         for e in self.flat:
-            if e["op"] == "set_freq" and any(start < e["t"] < stop and clock == e["clock"] for start, stop, clock in running):
-                _refuse(f"set_freq at {e['t']} ns changes the frequency of {e['clock']} during a pulse on that clock")
+            if e["op"] == "set_freq" and e["clock"] in running:
+                # The tones of one clock are on one line, where they cannot overlap: only the last one that
+                # started before the change can still be playing.
+                index = bisect_left(starts[e["clock"]], e["t"]) - 1
+                if index >= 0 and e["t"] < running[e["clock"]][index][1]:
+                    _refuse(f"set_freq at {e['t']} ns changes the frequency of {e['clock']} during a pulse on that clock")
 
     def readout_tone(self, acquisition):
         """The tone an acquisition integrates, or None when its line is silent for the whole window."""
         tones = self.tones.get(acquisition["port"], [])
+        starts = self._starts.get(acquisition["port"], [])
         start, stop = acquisition["t"], acquisition["t"] + acquisition["duration_ns"]
-        index = bisect_right([t["t"] for t in tones], start) - 1
+        index = bisect_right(starts, start) - 1
         if index >= 0 and tones[index]["stop"] >= stop:
             if abs(tones[index]["hz"] - acquisition["hz"]) > FREQUENCY_TOLERANCE_HZ:
                 _refuse(f"acquisition {acquisition['channel']}/{acquisition['index']} demodulates at a different "
                         "frequency from its readout tone")
             return tones[index]
-        if any(t["t"] < stop and t["stop"] > start for t in tones):
+        # The tones of a line are disjoint and sorted: the window touches one of them exactly when the last tone
+        # that starts before the window ends is still on after the window starts.
+        last = bisect_left(starts, stop) - 1
+        if last >= 0 and tones[last]["stop"] > start:
             _refuse(f"acquisition {acquisition['channel']}/{acquisition['index']}: the integration window must lie "
                     "inside one readout tone, or on a silent line")
         return None
@@ -842,12 +863,17 @@ def _discovery_plan(reader):
     acquisitions = reader.acquisitions((64, 8192))
     if any(e["op"] in ("reset_phase", "shift_phase") and not e["clock"].endswith(".ro") for e in reader.flat):
         _refuse("first-light scan: clock phases have no meaning in a steady-state scan")
-    busy = sorted((t["t"], t["stop"]) for port in reader.tones.values() for t in port)
-    busy += [(e["t"], e["t"] + e["duration_ns"]) for e in reader.flat if e["op"] in ("play", "acquire")]
+    busy = sorted([(t["t"], t["stop"]) for port in reader.tones.values() for t in port]
+                  + [(e["t"], e["t"] + e["duration_ns"]) for e in reader.flat if e["op"] in ("play", "acquire")])
+    began, ends = [start for start, _ in busy], []
+    for _, stop in busy:
+        ends.append(max(stop, ends[-1]) if ends else stop)         # the latest end among everything begun so far
     for e in reader.flat:
         # A reset in a first-light scan is a wait; the steady-state model needs no minimum, only a quiet line.
-        if e["op"] == "reset" and any(start < e["t"] + e["duration_ns"] and stop > e["t"] for start, stop in busy):
-            _refuse(f"reset at {e['t']} ns: a pulse or an acquisition runs during the reset")
+        if e["op"] == "reset":
+            earlier = bisect_left(began, e["t"] + e["duration_ns"])     # what begins before the reset ends
+            if earlier and ends[earlier - 1] > e["t"]:
+                _refuse(f"reset at {e['t']} ns: a pulse or an acquisition runs during the reset")
     qubits = {e["label"] for e in acquisitions}
     driven = {t["label"] for port in reader.tones.values() for t in port} | {e["label"] for e in reader.flat if e["op"] == "play"}
     if len(qubits | driven) != 1:
@@ -859,7 +885,8 @@ def _discovery_plan(reader):
         _refuse(f"first-light scan: the schedule must give every point at least {DISCOVERY_POINT_NS} ns "
                 "(the scan is a steady-state measurement)")
     drives = reader.tones.get(f"{qubit}:mw", [])
-    gates = [e for e in reader.flat if e["op"] == "play" and "gate" in e]
+    gates = sorted((e for e in reader.flat if e["op"] == "play" and "gate" in e), key=lambda e: e["t"])
+    drive_starts, gate_starts = [d["t"] for d in drives], [g["t"] for g in gates]
     points, previous = [], -1
     for e in acquisitions:
         tone = reader.readout_tone(e)
@@ -868,8 +895,9 @@ def _discovery_plan(reader):
                     f"at least {READOUT_MIN_NS} ns long")
         if tone["t"] <= previous:
             _refuse("first-light scan: one acquisition per readout tone")
-        mine = [d for d in drives if previous < d["t"] < tone["stop"]]
-        mine_gates = [g for g in gates if previous < g["t"] < tone["stop"]]
+        # What starts after the previous point's readout and before this one's ends belongs to this point.
+        mine = drives[bisect_right(drive_starts, previous):bisect_left(drive_starts, tone["stop"])]
+        mine_gates = gates[bisect_right(gate_starts, previous):bisect_left(gate_starts, tone["stop"])]
         if len(mine) > 1 or len(mine_gates) > 1:
             _refuse("first-light scan: at most one pi pulse and one drive tone per point")
         point = {"ro": tone["hz"], "bin": e}
@@ -878,9 +906,8 @@ def _discovery_plan(reader):
             if drive["stop"] > tone["t"] or drive["stop"] - drive["t"] < DISCOVERY_DRIVE_MIN_NS or len(drive["amplitudes"]) != 1:
                 _refuse(f"first-light scan: the drive tone has one amplitude, lasts at least {DISCOVERY_DRIVE_MIN_NS} ns "
                         "and ends before the readout starts")
-            clock = next(x["clock"] for x in reader.flat if x.get("port") == drive["port"] and x["op"] in ("offset", "play")
-                         and "gate" not in x and drive["t"] <= x["t"] < drive["stop"])
-            point.update(transition="f12" if clock.endswith(".12") else "f01", x=drive["hz"], a=next(iter(drive["amplitudes"])))
+            point.update(transition="f12" if drive["clock"].endswith(".12") else "f01", x=drive["hz"],
+                         a=next(iter(drive["amplitudes"])))
             if mine_gates:
                 role, level, theta, _ = _gate(reader, mine_gates[0])
                 if level != 1 or abs(abs(theta) - np.pi) > 1e-9 or mine_gates[0]["t"] + GATE_NS > drive["t"]:

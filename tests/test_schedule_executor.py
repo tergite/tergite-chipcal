@@ -108,6 +108,25 @@ def test_a_node_equivalent_list_costs_what_the_node_costs():
             assert price == pytest.approx(cost, rel=1e-12), act.node
 
 
+def test_the_largest_sweeps_of_the_node_grammar_fit_a_request():
+    """Whatever the JSON interface accepts as one node action can be sent as one event list: the request caps are
+    not tighter than the node grammar. (Planned here, not simulated.)"""
+    ce, k = prepared("2q1c", 3_000_000)
+    lab = cell_lab(ce, {"c0": k.parking_current})
+    largest = [
+        {"node": "cz_parametrization", "sweeps": {"cz_pulse_frequencies": [4.0e8, 3.0e7, 100], "cz_pulse_amplitudes": [0.2, 0.2, 50],
+                                                  "cz_pulse_duration": 6e-8}, "shots": S},
+        {"node": "cz_calibration", "sweeps": {"working_points": [[4.1e8 + 1e5*i, 8e-8] for i in range(25)],
+                                              "ramsey_phases": [180.0, 360.0, 100]}, "shots": S},
+    ]
+    for action in largest:
+        assert not ce.action_errors({**action, "coupler": "c0"})                 # the JSON interface takes it
+        listing = node_events.node_list(lab, {**action, "coupler": "c0"}, k.as_dict())
+        text = ev.dumps(listing.doc)
+        plan = planmod.build(ev.parse(text), lab)
+        assert plan.points == 5000 and len(plan.bins) == 10_000 and len(text) < ev.CAPS.request_bytes/2
+
+
 def test_the_pulse_solver_is_the_cells_solver_for_a_soft_square():
     ce, k = prepared("2q1c", 3_000_001)
     theta = ce._theta(0)

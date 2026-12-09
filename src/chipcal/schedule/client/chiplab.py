@@ -42,7 +42,7 @@ INTEGRATION_S = 1.5e-6
 READOUT_AMP = 0.05
 AMP180 = 0.5
 LINE_LIMIT = 1 << 30                 # one line from the lab
-REQUEST_BYTES = 4_000_000            # the lab's cap on one request
+REQUEST_BYTES = 16_000_000           # the lab's cap on one request (chipcal.schedule.events.CAPS)
 CLUSTER = "cluster"
 
 
