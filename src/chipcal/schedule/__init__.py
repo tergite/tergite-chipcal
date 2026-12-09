@@ -14,5 +14,8 @@ the boundary is JSON that ``events.parse`` accepted.
     node_events the event list of every existing node, as a test oracle and for a reference policy
     session     the trusted side of one episode: chip, lab clock, budget, commits, score, log
     sandbox     the operating-system boundary the agent's interpreter runs behind
+    prompt      what the model is told: the instruments, the pinned API, the limits; no calibration strategy
+    episode     one episode of the code interface: a reply in, its code run in the sandbox, an observation out
+    probes      degenerate code policies that must score at the floor
     client/     the files copied into the sandbox (never imported here)
 """
