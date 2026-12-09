@@ -29,12 +29,16 @@ Dataset = "https://huggingface.co/datasets/tergite/tergite-chipcal"
 [project.optional-dependencies]
 llm = ["openai>=1.0"]
 test = ["pytest>=8"]
+# The instrument stack of the schedule protocol's client, pinned like tergite-autocalibration. It is installed in the
+# sandbox's own environment, without chipcal (python -m chipcal.schedule.sandbox setup); chipcal never imports it.
+client = ["quantify-scheduler==0.21.2", "qblox-instruments==0.14.2", "quantify-core==0.7.8", "qcodes==0.49.0",
+          "networkx==3.4.2", "pydantic==2.9.2"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-chipcal = ["benchmark/*.json"]
+chipcal = ["benchmark/*.json", "schedule/client/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

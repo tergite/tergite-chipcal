@@ -498,15 +498,25 @@ def test_garbage_lines_are_refused_with_a_message():
 
 
 def test_the_trusted_package_imports_no_instrument_stack():
-    """The environment's side never imports Quantify, QCoDeS or Qblox code: it only reads JSON."""
+    """The environment's side never imports Quantify, QCoDeS or Qblox code: it only reads JSON. The client
+    directory is the one place that does, and it is not a package of the environment."""
+    import ast
     source = Path(ev.__file__).parents[1]
+    banned = ("quantify_scheduler", "quantify_core", "qblox_instruments", "qcodes")
+    modules = []
     for path in source.rglob("*.py"):
-        if "client" in path.relative_to(source).parts:
+        parts = path.relative_to(source).parts
+        if "client" in parts:
+            assert not (path.parent / "__init__.py").exists()
             continue
-        text = path.read_text()
-        for name in ("quantify", "qblox", "qcodes"):
-            assert f"import {name}" not in text and f"from {name}" not in text, f"{path} imports {name}"
-    code = ("import sys, chipcal.schedule.session, chipcal.schedule.node_events, chipcal.schedule.executor\n"
-            "bad = [m for m in sys.modules if m.split('.')[0] in ('quantify_scheduler', 'quantify_core', 'qblox_instruments', 'qcodes')]\n"
+        for node in ast.walk(ast.parse(path.read_text())):
+            names = [alias.name for alias in node.names] if isinstance(node, ast.Import) else \
+                [node.module or ""] if isinstance(node, ast.ImportFrom) else []
+            assert not [name for name in names if name.split(".")[0] in banned], f"{path} imports {names}"
+        if parts[0] == "schedule" and path.name != "__init__.py":
+            modules.append("chipcal.schedule." + path.stem)
+    assert {"chipcal.schedule.session", "chipcal.schedule.executor", "chipcal.schedule.node_events"} <= set(modules)
+    code = (f"import sys, {', '.join(sorted(modules))}\n"
+            f"bad = [m for m in sys.modules if m.split('.')[0] in {banned!r}]\n"
             "assert not bad, bad\n")
     subprocess.run([sys.executable, "-c", code], check=True)
