@@ -203,7 +203,8 @@ class Plan:
     kind: str
     doc: dict
     cell: str | None
-    passes: tuple                          # DC currents [A], one pass each; (None,) is the committed current
+    passes: tuple                          # DC currents [A], one pass each; (None,) is the committed current,
+                                           # which is 0 A until a parking current is committed, as for the nodes
     dc_requested: bool
     lo_changes: dict
     shots: list
@@ -291,8 +292,8 @@ class _Reader:
             if hz != lab.lo[name]:
                 changes[name] = hz
         if self.dc is not None:
-            if self.kind in ("discovery", "relaxation"):
-                _refuse(f"settings.dc_a: a {self.kind} request runs at the committed currents")
+            if self.kind == "discovery":
+                _refuse("settings.dc_a: a first-light scan addresses one qubit; it has no coupler current to set")
             if set(self.dc) != {self.cell}:
                 _refuse(f"settings.dc_a: only the request's cell {self.cell} can be biased; cells are simulated one at a time")
             low, high = LIMITS["dc_current"]
@@ -819,8 +820,6 @@ def _cell_plan(reader):
                              or max(passes) - min(passes) > profile.spectroscopy_max_bias_span_a + 1e-15):
             _refuse(f"the DC sweep exceeds {profile.spectroscopy_max_bias_points} currents or "
                     f"{profile.spectroscopy_max_bias_span_a:g} A of span")
-    elif lab.parking.get(reader.cell) is None and not dc_requested:
-        _refuse(f"{kind}: no parking current is committed on {reader.cell} and the request sets no DC current")
 
     run = doc["duration_ns"]*1e-9*doc["repetitions"]*len(passes)
     if kind == "spectroscopy":

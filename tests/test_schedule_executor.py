@@ -440,6 +440,66 @@ def test_a_gate_between_two_delays_is_simulated_with_one_excitation():
     assert sequence(True, k.parking_current)[1] > 0.9
 
 
+def test_before_a_parking_current_is_committed_the_coupler_stands_at_zero():
+    """A request that sets no DC current runs where the coupler stands. Until a parking current is committed that
+    is 0 A, as for the nodes: the same populations at the same price."""
+    from chipcal.core.actions import MeasureAction
+    from chipcal.core.config import CommittedConfig
+    ce = chip("2q1c", 3_000_000, discovery=False, guardrails=False)._env
+    k = CommittedConfig(cz_pulse_frequency=4.1e8, cz_pulse_amplitude=0.21, cz_pulse_duration=1.2e-7)
+    theta = ce._theta(0)
+    lab = cell_lab(ce, {"c0": None})
+    for action in node_actions(theta, replace_parking(k))[:1] + [
+            {"node": "qubit_t1", "sweeps": {"delays": [0.0, 1e-5, 2e-5, 4e-5]}, "shots": S},
+            {"node": "readout_calibration", "sweeps": {}, "shots": S},
+            {"node": "cz_local_phases", "sweeps": {"local_phases": [180.0, 360.0, 5]}, "shots": S}]:
+        pcs, pts = node_populations(theta, k, action)
+        listing = node_events.node_list(lab, {**action, "coupler": "c0"}, k.as_dict())
+        assert "dc_a" not in listing.doc["settings"]
+        plan = planmod.build(listing.doc, lab)
+        assert plan.passes == (None,) and not plan.dc_requested
+        pops, cells = executor.populations(plan, theta, None)
+        assert cells[0].flux == Cell(theta, 0.0).flux
+        for role, node in ((0, pcs), (1, pts)):
+            mine = sorted((item.index, item.shot) for item in plan.bins if item.role == role)
+            assert np.abs(np.array([pops[0, shot, role] for _, shot in mine]).reshape(node.shape) - node).max() < 1e-10, action["node"]
+        if action["node"] in ("cz_parametrization", "cz_local_phases"):
+            act = MeasureAction(node=action["node"], sweeps=dict(action["sweeps"]), shots=S)
+            assert plan.seconds == pytest.approx(ce._measurement_cost(act), rel=1e-12)
+
+
+def replace_parking(k):
+    """``node_actions`` reads a parking current for its DC sweeps; give it one where none is committed."""
+    from dataclasses import replace
+    return replace(k, parking_current=1e-4)
+
+
+def test_a_relaxation_request_takes_dc_currents():
+    """T1 at other coupler currents is the cell idling at those currents: one pass per current, each priced."""
+    ce, k = prepared("2q1c", 3_000_000)
+    lab = cell_lab(ce, {"c0": k.parking_current})
+    theta = ce._theta(0)
+    listing = node_events.node_list(lab, {"coupler": "c0", "node": "qubit_t1", "sweeps": {"delays": [0.0, 1e-5, 2e-5, 4e-5]}, "shots": S},
+                                    k.as_dict())
+    plain = planmod.build(listing.doc, lab)
+    home, _ = executor.populations(plain, theta, k.parking_current)
+    doc = copy.deepcopy(listing.doc)
+    doc["settings"]["dc_a"] = {"c0": [k.parking_current, k.parking_current + 3e-4]}
+    plan = planmod.build(ev.validate(doc), lab)
+    assert plan.kind == "relaxation" and plan.passes == (k.parking_current, k.parking_current + 3e-4)
+    pops, cells = executor.populations(plan, theta, k.parking_current)
+    assert pops.shape == (2, 4, 2, 3) and [cell.flux for cell in cells] == [Cell(theta, bias).flux for bias in plan.passes]
+    assert np.array_equal(pops[0], home[0])                # the pass at the parking current is the plain request
+    assert np.allclose(pops.sum(axis=-1), 1.0, atol=1e-6)
+    cost = ce.cost_model
+    assert plan.seconds == pytest.approx(plain.seconds + 2*cost.dc_settle + plain.points*cost.point_overhead
+                                         + doc["duration_ns"]*1e-9*S, rel=1e-12)
+    doc["experiment"], doc["settings"]["dc_a"] = "discovery", {"c0": [0.0]}
+    doc.pop("cell")
+    with pytest.raises(Rejected):
+        planmod.build(ev.validate(doc), lab)
+
+
 def test_a_failing_simulation_is_a_failed_measurement_not_an_exception(monkeypatch):
     ce, k = prepared("2q1c", 3_000_000)
     lab = cell_lab(ce, {"c0": k.parking_current})
