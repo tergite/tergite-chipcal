@@ -192,12 +192,9 @@ class Bubblewrap:
             argv += ["--setenv", key, value]
         return argv + [f"{VENV_HOME}/bin/python", *program]
 
-    def limit_child(self, limits: Limits):
-        """Called in the child before bubblewrap starts; the limits are inherited and cannot be raised inside."""
-        import resource
-        resource.setrlimit(resource.RLIMIT_AS, (limits.memory_bytes, limits.memory_bytes))
-        resource.setrlimit(resource.RLIMIT_FSIZE, (limits.file_bytes, limits.file_bytes))
-        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    def rlimits(self, limits: Limits) -> dict:
+        """Resource limits set before bubblewrap starts; they are inherited and cannot be raised inside."""
+        return {"RLIMIT_AS": limits.memory_bytes, "RLIMIT_FSIZE": limits.file_bytes, "RLIMIT_CORE": 0}
 
     def kill(self, process) -> None:
         try:
@@ -250,8 +247,8 @@ class Docker:
                 "--env", "MPLBACKEND=Agg", "--env", "MPLCONFIGDIR=/tmp/matplotlib", "--env", "TZ=UTC",
                 self.image, "python", *program]
 
-    def limit_child(self, limits: Limits):
-        return None
+    def rlimits(self, limits: Limits) -> dict:
+        return {}                                # the container's limits are docker's own (see ``command``)
 
     def kill(self, process) -> None:
         name = process.args[process.args.index("--name") + 1]
@@ -309,15 +306,29 @@ class _Stopped(Exception):
         self.status, self.detail = status, detail
 
 
+# Sets resource limits and becomes the sandbox command. A program of its own in place of ``preexec_fn``, which
+# is not safe in a process that has other threads; every episode of a parallel run starts its sandbox from one.
+_LAUNCH = ("import json, os, resource, sys\n"
+           "for name, value in json.loads(sys.argv[1]).items():\n"
+           "    resource.setrlimit(getattr(resource, name), (value, value))\n"
+           "os.execv(sys.argv[2], sys.argv[2:])\n")
+
+
+def _launch(provider, limits: Limits) -> list[str]:
+    command, rlimits = provider.command(limits), provider.rlimits(limits)
+    if not rlimits:
+        return command
+    return [sys.executable, "-I", "-S", "-c", _LAUNCH, ev.dumps(rlimits), *command]
+
+
 class _Interpreter:
     """One interpreter process and its two pipes."""
 
     def __init__(self, provider, limits: Limits):
         self.provider, self.limits = provider, limits
         self.process = subprocess.Popen(
-            provider.command(limits), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            start_new_session=True, close_fds=True, cwd="/", env={"PATH": os.defpath},
-            preexec_fn=(lambda: provider.limit_child(limits)))
+            _launch(provider, limits), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            start_new_session=True, close_fds=True, cwd="/", env={"PATH": os.defpath})
         self._fd = self.process.stdout.fileno()
         os.set_blocking(self._fd, False)
         self._buffer, self._skipping = bytearray(), False

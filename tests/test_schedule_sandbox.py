@@ -179,7 +179,7 @@ def test_a_sandbox_that_cannot_be_restarted_scores_the_chip_as_it_stands():
             Broken.starts += 1
             return chosen.command(limits) if Broken.starts == 1 else ["/bin/false"]
 
-        limit_child = staticmethod(chosen.limit_child)
+        rlimits = staticmethod(chosen.rlimits)
         kill = staticmethod(chosen.kill)
 
     with Sandbox(Broken(), Limits(start_s=60, cpu_s=4, wall_s=8, starts=2)) as made:
@@ -206,8 +206,8 @@ def test_an_episode_whose_sandbox_never_starts_is_scored():
         def command(self, limits):
             return ["/bin/false"]
 
-        def limit_child(self, limits):
-            return None
+        def rlimits(self, limits):
+            return {}
 
         def kill(self, process):
             process.kill()
@@ -271,6 +271,49 @@ def test_the_sandbox_is_destroyed_on_every_exit_path(name):
         assert gone(third) and _alive(made)
         fourth = made._interpreter.process
     assert gone(fourth)
+
+
+@pytest.mark.parametrize("name", PROVIDERS)
+def test_no_interpreter_outlives_the_process_that_started_it(name):
+    """The environment's process is killed outright while the code is in a loop that never returns: the
+    interpreter is gone within seconds, with nothing left to clean up by hand."""
+    import signal
+    import sys
+    import time
+    provider(name)                                               # skip where this sandbox is not available
+    script = (
+        "from chipcal.schedule import sandbox as sandboxmod\n"
+        "from schedule_episodes import session\n"
+        f"box = sandboxmod.Sandbox(sandboxmod.provider({name!r}), sandboxmod.Limits(start_s=120, cpu_s=600, wall_s=600))\n"
+        "current = session('2q1c', 3000000)\n"
+        "assert box.start(current.state())\n"
+        "process = box._interpreter.process\n"
+        "print(process.pid, process.args[process.args.index('--name') + 1] if '--name' in process.args else '-', flush=True)\n"
+        "current.begin_turn()\n"
+        "box.execute('while True: pass', current.handle, current.state)\n")
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(path for path in sys.path if path)}
+    owner = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True, env=env)
+    container = "-"
+    try:
+        pid, container = owner.stdout.readline().split()
+        time.sleep(1.0)                                          # the loop is running
+        owner.send_signal(signal.SIGKILL)
+        owner.wait(timeout=30)
+
+        def gone():
+            if container != "-":
+                listed = subprocess.run(["docker", "ps", "-q", "--filter", f"name={container}"], capture_output=True, text=True)
+                return not listed.stdout.strip()
+            return not os.path.exists(f"/proc/{pid}")
+        deadline = time.monotonic() + 30
+        while not gone() and time.monotonic() < deadline:
+            time.sleep(0.25)
+        assert gone()
+    finally:
+        if owner.poll() is None:
+            owner.kill()
+        if container != "-":
+            subprocess.run(["docker", "kill", container], capture_output=True)
 
 
 def test_many_episodes_run_side_by_side():

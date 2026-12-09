@@ -25,7 +25,9 @@ import io
 import json
 import math
 import os
+import select
 import sys
+import threading
 import traceback
 import warnings
 
@@ -73,6 +75,16 @@ class Channel:
         os.dup2(2, 1)
         os.close(null)
         self._buffer = b""
+        threading.Thread(target=self._watch, daemon=True).start()
+
+    def _watch(self):
+        # The lab's end of the pipe closing means the episode is gone, whatever the code is doing: exit at once,
+        # so that no interpreter outlives its episode.
+        gone = select.poll()
+        gone.register(self._in.fileno(), 0)        # hang-up and errors are reported whatever is asked for
+        while True:
+            if any(event & (select.POLLHUP | select.POLLERR | select.POLLNVAL) for _, event in gone.poll()):
+                os._exit(0)
 
     def write(self, message):
         self._out.write(json.dumps(message, separators=(",", ":"), allow_nan=False).encode() + b"\n")
