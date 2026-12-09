@@ -28,6 +28,9 @@ FIELDS = ("score", "min_true_fidelity", "success", "discovery_fraction", "achiev
           "n_invalid_actions", "lab_time_s")
 
 
+SCHEDULE_FIELDS = ("n_protocol_requests", "n_rejected_requests", "n_failed_measurements", "n_sandbox_failures", "end_reason")
+
+
 def _chips(tier: str, n: int, data: Path | None, skip: int = 0):
     """The first n chips of the frozen split (<tier>-test.jsonl) or of generated chips (<tier>.jsonl) in data,
     leaving out the first ``skip`` of them."""
@@ -51,6 +54,18 @@ def run_one(job: dict) -> dict:
     elif policy.startswith("probe:"):
         from chipcal.baselines.probes import PROBES
         score = PROBES[policy.split(":", 1)[1]](tier, seed)
+    elif policy.startswith("codeprobe:"):
+        from chipcal.schedule.probes import run_probe
+        score, _ = run_probe(policy.split(":", 1)[1], tier, seed)
+        extra.update(interface="schedule", **{k: score.get(k) for k in SCHEDULE_FIELDS})
+    elif policy == "model" and job.get("interface") == "schedule":
+        from chipcal.schedule.runner import code_client, run as run_code
+        client = code_client(job["model"], job["base_url"], api_key=job["api_key"], thinking_tokens=job["thinking_tokens"])
+        out = Path(job["out"]) / "episodes" / f"{tier}-{seed}-{sample}"
+        transcript = run_code(tier, seed, out, client=client, temperature=job["temperature"])
+        score = transcript["score"]
+        extra.update(interface="schedule", parse_failures=sum(t["status"] == "no_code" for t in transcript["turns"]),
+                     **{k: score.get(k) for k in SCHEDULE_FIELDS})
     elif policy == "model":
         import tempfile
         from chipcal.run import openai_client, run
@@ -125,6 +140,8 @@ def main():
     parser.add_argument("--thinking-tokens", type=int, default=4096)
     parser.add_argument("--temperature", type=float, default=0.7)
     parser.add_argument("--text-only", action="store_true")
+    parser.add_argument("--interface", choices=("json", "schedule"), default="json",
+                        help="model runs: json (node actions, default) or schedule (Quantify code in a sandbox, tier 2q1c)")
     parser.add_argument("--no-discovery", action="store_true", help="start from disclosed single-qubit QOIs")
     parser.add_argument("--prompt-addendum", type=Path, help="text file appended to the system prompt (ablations)")
     parser.add_argument("--no-save-measurements", action="store_true",
@@ -145,6 +162,7 @@ def main():
                 jobs.append(dict(tier=t, seed=seed, chain=chain, sample=sample, policy=args.policy, model=args.model,
                                  base_url=args.base_url, api_key=args.api_key, thinking_tokens=args.thinking_tokens,
                                  temperature=args.temperature, text_only=args.text_only, out=str(args.out),
+                                 interface=args.interface,
                                  discovery=not args.no_discovery, save_measurements=not args.no_save_measurements,
                                  prompt_addendum=args.prompt_addendum.read_text() if args.prompt_addendum else None))
     i, k = map(int, args.shard.split("/"))

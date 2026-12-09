@@ -1,0 +1,225 @@
+"""The code interface end to end: a model's replies in, logs out, and the logs replayed without the model.
+
+The model here is a script of canned replies. The tests that run its code need a sandbox and are skipped where
+there is none; the test of the conversation window needs nothing."""
+import gzip
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+from chipcal.schedule import events as ev
+from chipcal.schedule import runner
+from chipcal.schedule import sandbox as sandboxmod
+from chipcal.schedule.sandbox import Limits
+
+from schedule_episodes import GATE, found, scan_request, session, turn
+from schedule_sandboxes import node_call, node_spec, provider
+from test_env import assert_no_hidden_values
+
+SEED = 3_000_000
+FIXTURE = (Path(__file__).parent / "schedule_quantify_nodes.py").read_text()
+LIMITS = Limits(start_s=120, cpu_s=30, wall_s=60)
+sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
+
+
+class Completion:
+    def __init__(self, text):
+        self.text, self.raw = text, {"completion_tokens": len(text)//4}
+
+
+class Scripted:
+    """A model that says what it was told to say; it can be made to fail at one call, as a lost connection would."""
+
+    def __init__(self, replies, fail_at=None):
+        self.replies, self.calls, self.fail_at, self.seen = list(replies), 0, fail_at, []
+
+    def generate(self, messages, *, temperature=0.0, **_):
+        if self.calls == self.fail_at:
+            raise ConnectionError("the model server went away")
+        self.seen.append(messages)
+        self.calls += 1
+        return Completion(self.replies[len(messages)//2 - 1])
+
+
+def block(code):
+    return f"<think>\nI think, therefore\n```python\nprint('not this')\n```\n</think>\n\nNext step.\n```python\n{code}\n```"
+
+
+def calibration_replies(seed=SEED):
+    """Replies that find every frequency with Quantify scans, commit a gate, benchmark it and stop.
+
+    The values come from a twin session that runs the hand-built lists of the same scans: the two give the same
+    bins, so the environment's analysis finds the same lines."""
+    twin = session("2q1c", seed)
+    ce = twin.chain_env
+    replies = [block(FIXTURE + "\nprint('ready')")]
+    for qubit in ce.qubit_labels():
+        for transition in ("readout", "f01", "f12"):
+            center = round(float(ce.discovery._truth[qubit][transition])/1e6)*1e6 + 2e6
+            action, listing, request = scan_request(twin, qubit, transition, center)
+            los = "\n".join(f"lab.set_lo({output!r}, {hz!r})" for output, hz in listing.doc["settings"]["lo_hz"].items())
+            spec = node_spec(twin.lab(), action, {})
+            assert turn(twin, request)[0]["ok"]
+            value = found(ce, qubit, transition)
+            assert turn(twin, {"op": "commit_frequency", "qubit": qubit, "transition": transition, "frequency_hz": value})[0]["ok"]
+            replies.append(block(f"{los}\n{node_call(spec)}\nprint(lab.commit_frequency({qubit!r}, {transition!r}, {value!r})['ok'])"))
+    commits = "\n".join(f"lab.commit('c0', {param!r}, {value!r})" for param, value in GATE.items())
+    replies.append(block(commits + "\nprint(lab.benchmark('c0')['passed'])"))
+    replies.append(block("print(lab.state()['committed'])\nlab.stop()"))
+    return replies
+
+
+@pytest.fixture(scope="module")
+def finished(tmp_path_factory):
+    """One whole episode run from canned replies: (folder, transcript, the model)."""
+    out = tmp_path_factory.mktemp("episode")
+    model = Scripted(calibration_replies())
+    transcript = runner.run("2q1c", SEED, out, client=model, sandbox=provider(), limits=LIMITS)
+    return out, transcript, model
+
+
+def test_an_episode_leaves_logs_that_replay_to_its_score(finished):
+    out, transcript, model = finished
+    score = transcript["score"]
+    assert transcript["end_reason"] == "stop" and score["interface"] == "schedule"
+    assert [t["status"] for t in transcript["turns"]] == ["ok"]*9
+    assert score["n_turns"] == 9 and score["n_rejected_requests"] == 0 and score["n_sandbox_failures"] == 0
+    assert score["discovery_fraction"] == 1.0 and score["final_rb_fidelity_per_coupler"]["c0"] > 0
+    assert sorted(p.name for p in out.iterdir()) == ["requests.jsonl.gz", "run.json", "transcript.json", "turns.jsonl"]
+    run = json.loads((out / "run.json").read_text())
+    assert run["status"] == "complete" and run["interface"] == "schedule" and run["client"]["quantify-scheduler"] == "0.21.2"
+    # The request log alone gives the score again: no model, no sandbox, none of the model's code.
+    requests = runner.read_requests(out)
+    assert len(requests) == 9 and "code" not in json.dumps(requests) and "print(" not in json.dumps(requests)
+    again = runner.replay_score("2q1c", SEED, requests)
+    assert again["score"] == score["score"] and again["final_rb_details"] == score["final_rb_details"]
+    assert again["lab_time_s"] == score["lab_time_s"] and again["n_protocol_requests"] == score["n_protocol_requests"]
+
+
+def test_a_finished_episode_is_returned_as_recorded(finished):
+    out, transcript, _ = finished
+    nobody = Scripted([])
+    assert runner.run("2q1c", SEED, out, client=nobody, sandbox=provider(), limits=LIMITS) == transcript
+    assert nobody.calls == 0
+    with pytest.raises(FileExistsError):
+        runner.run("2q1c", SEED, out, client=nobody, sandbox=provider(), limits=LIMITS, resume=False)
+
+
+def test_what_the_model_saw_holds_no_hidden_value_and_no_clock(finished):
+    out, transcript, model = finished
+    chain = session("2q1c", SEED).chain_env.chain
+    shown = json.dumps(model.seen)
+    assert_no_hidden_values(shown, chain)
+    logs = (out / "turns.jsonl").read_text() + gzip.open(out / "requests.jsonl.gz", "rt").read()
+    assert_no_hidden_values(logs, chain)
+    for text in (shown, logs):
+        assert str(Path.home()) not in text
+        for word in ("timestamp", "started", "finished", "pid", "uuid"):
+            assert f'"{word}"' not in text
+    # The model's thinking is not fed back to it, and only its last code block ran.
+    assert "I think, therefore" not in json.dumps(model.seen[-1]) and "not this" not in transcript["turns"][0]["output"]
+    assert transcript["turns"][0]["output"].strip() == "ready"
+
+
+def test_two_runs_of_the_same_replies_are_the_same_episode(finished, tmp_path):
+    out, transcript, model = finished
+    again = runner.run("2q1c", SEED, tmp_path / "again", client=Scripted(model.replies), sandbox=provider(), limits=LIMITS)
+    assert again["turns"] == transcript["turns"] and again["score"] == transcript["score"]
+    assert runner.read_requests(tmp_path / "again") == runner.read_requests(out)
+
+
+def test_the_packed_log_is_the_same_bytes_every_time(finished, tmp_path):
+    out, _, _ = finished
+    text = gzip.open(out / "requests.jsonl.gz", "rt").read()
+    runner.write_gz(tmp_path / "again.gz", text)
+    assert (tmp_path / "again.gz").read_bytes() == (out / "requests.jsonl.gz").read_bytes()
+    assert (out / "requests.jsonl.gz").read_bytes()[4:8] == bytes(4)           # no time in the gzip header
+
+
+def test_a_run_interrupted_while_finishing_is_finished_without_the_model_or_a_sandbox(finished, tmp_path, monkeypatch):
+    """The episode ended, its log was packed, and the run died before it said so. The logs hold the whole episode:
+    the next run replays them on the trusted side, starts no interpreter and asks the model nothing."""
+    import shutil
+    out, transcript, _ = finished
+    folder = tmp_path / "run"
+    shutil.copytree(out, folder)
+    state = json.loads((folder / "run.json").read_text())
+    (folder / "run.json").write_text(json.dumps({**state, "status": "running"}))
+    (folder / "transcript.json").unlink()
+    box = provider()
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("a finished episode needs no interpreter")
+    monkeypatch.setattr(sandboxmod.subprocess, "Popen", forbidden)
+    nobody = Scripted([])
+    again = runner.run("2q1c", SEED, folder, client=nobody, sandbox=box, limits=LIMITS)
+    assert nobody.calls == 0 and again["turns"] == transcript["turns"] and again["score"] == transcript["score"]
+    assert (folder / "requests.jsonl.gz").read_bytes() == (out / "requests.jsonl.gz").read_bytes()
+    assert not (folder / "requests.jsonl").exists() and json.loads((folder / "run.json").read_text())["status"] == "complete"
+
+
+def test_an_interrupted_run_resumes_from_its_logs(finished, tmp_path):
+    """The model server fails before the fifth reply; the next run continues, and the episode is the whole one."""
+    out, transcript, model = finished
+    broken = Scripted(model.replies, fail_at=4)
+    with pytest.raises(ConnectionError):
+        runner.run("2q1c", SEED, tmp_path / "run", client=broken, sandbox=provider(), limits=LIMITS)
+    state = json.loads((tmp_path / "run" / "run.json").read_text())
+    assert state["status"] == "failed" and len((tmp_path / "run" / "turns.jsonl").read_text().splitlines()) == 4
+    # A turn that was being written when the run died: its line is cut off.
+    with open(tmp_path / "run" / "turns.jsonl", "a") as handle:
+        handle.write('{"turn": 5, "code": "half a rec')
+    rest = Scripted(model.replies)
+    resumed = runner.run("2q1c", SEED, tmp_path / "run", client=rest, sandbox=provider(), limits=LIMITS)
+    assert rest.calls == 5 and resumed["turns"] == transcript["turns"] and resumed["score"] == transcript["score"]
+    assert runner.read_requests(tmp_path / "run") == runner.read_requests(out)
+    assert json.loads((tmp_path / "run" / "run.json").read_text())["segments"] == 2
+
+
+def test_the_leaderboard_verifies_a_code_entry_from_its_requests_alone(finished, tmp_path, monkeypatch):
+    import leaderboard
+    out, transcript, _ = finished
+    folder = tmp_path / "2026-12-09-scripted-code"
+    folder.mkdir()
+    row = {"tier": "2q1c", "seed": SEED, "sample": 0, "policy": "model", "interface": "schedule",
+           **{k: transcript["score"].get(k) for k in ("score", "success", "n_turns", "n_invalid_actions")},
+           "final_rb_fidelity_per_coupler": transcript["score"]["final_rb_fidelity_per_coupler"]}
+    meta = {"name": "Scripted code", "kind": "model", "model": "none", "track": "raw", "tier": "2q1c", "benchmark": "v0.2",
+            "chipcal_version": "0.2.1", "date": "2026-12-09", "submitter": "a test", "interface": "schedule"}
+    (folder / "meta.json").write_text(json.dumps(meta))
+    (folder / "episodes.jsonl").write_text(json.dumps(row) + "\n")
+    with gzip.open(folder / "requests.jsonl.gz", "wt") as handle:
+        handle.write(json.dumps({"seed": SEED, "sample": 0, "turns": runner.read_requests(out)}) + "\n")
+    assert leaderboard.validate(folder) == []
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("verification must not start a process")
+    monkeypatch.setattr(sandboxmod.subprocess, "Popen", forbidden)
+    monkeypatch.setattr(sandboxmod.subprocess, "run", forbidden)
+    assert leaderboard.verify(folder, 1) == []
+    (folder / "episodes.jsonl").write_text(json.dumps({**row, "score": row["score"] + 0.01}) + "\n")
+    assert len(leaderboard.verify(folder, 1)) == 1
+    (folder / "requests.jsonl.gz").unlink()
+    assert any("requests.jsonl.gz" in problem for problem in leaderboard.validate(folder))
+
+
+def test_the_code_interface_is_offered_on_the_single_coupler_tier_only(tmp_path):
+    with pytest.raises(ValueError, match="tier 2q1c only"):
+        runner.run("3q2c", 3_000_000, tmp_path / "x", client=Scripted([]), sandbox=object())
+    assert not (tmp_path / "x").exists()
+
+
+# ------------------------------------------------------------------ what the model is shown again
+def test_the_conversation_is_a_function_of_the_transcript():
+    turns = [{"reply": f"<think>secret {n}</think>reply {n} " + "r"*500, "observation": f"output {n} " + "o"*700} for n in range(40)]
+    whole = runner.conversation("system", "first", turns)
+    assert len(whole) == 2 + 2*40 and whole[2]["content"].startswith("reply 0") and "secret" not in json.dumps(whole)
+    assert [m["role"] for m in whole[:4]] == ["system", "user", "assistant", "user"]
+    short = runner.conversation("system", "first", turns, history_chars=6000, clipped_chars=200)
+    assert short == runner.conversation("system", "first", turns, history_chars=6000, clipped_chars=200)
+    assert short[-1]["content"] == turns[-1]["observation"] and short[-2]["content"] == "reply 39 " + "r"*500
+    assert sum(len(m["content"]) for m in short[2:]) <= 6000
+    assert "characters not shown" in json.dumps(short) and "replies and their outputs are no longer shown" in short[1]["content"]
+    assert ev.dumps(short) == ev.dumps(runner.conversation("system", "first", json.loads(json.dumps(turns)), 6000, 200))

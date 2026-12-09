@@ -11,6 +11,10 @@ scripts/evaluate.py) and, for a model, actions.jsonl (every episode's actions, t
 number on the board is recomputed here from the rows. The simulator is deterministic given a chip and an action
 sequence, so verify replays the actions of a few chips (a model) or reruns the policy on them (code) and checks the
 recorded scores. See leaderboard/README.md for the rules.
+
+A model entry of the code interface ("interface": "schedule" in meta.json) holds requests.jsonl.gz in place of
+actions.jsonl: for every episode the protocol requests the environment executed, an event list for each schedule.
+verify replays those requests and nothing else; the code the model wrote is never run.
 """
 from __future__ import annotations
 
@@ -33,6 +37,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SUBMISSIONS = ROOT / "leaderboard" / "submissions"
 BOARD = ROOT / "LEADERBOARD.md"
 KINDS = ("model", "code")
+INTERFACES = ("json", "schedule")
+SCHEDULE_TIER = "2q1c"
 TRACKS = {"raw": "task description only", "guided": "with a strategy prompt, identified by its sha256",
           "baseline": "code baseline, no model"}
 REQUIRED = ("name", "kind", "track", "tier", "benchmark", "chipcal_version", "date", "submitter")
@@ -51,6 +57,18 @@ def load(folder: Path) -> tuple[dict, list[dict], dict]:
                 a = json.loads(line)
                 actions[(a["seed"], a["sample"])] = a["actions"]
     return meta, rows, actions
+
+
+def load_requests(folder: Path) -> dict:
+    """{(seed, sample): the episode's turns} of a code-interface entry: each turn's protocol requests."""
+    import gzip
+    requests = {}
+    with gzip.open(folder / "requests.jsonl.gz", "rt") as handle:
+        for line in handle:
+            if line.strip():
+                r = json.loads(line)
+                requests[(r["seed"], r["sample"])] = r["turns"]
+    return requests
 
 
 def validate(folder: Path) -> list[str]:
@@ -89,7 +107,18 @@ def validate(folder: Path) -> list[str]:
             problems.append(f"episode {r.get('tier')} {r.get('seed')} is not a frozen {tier} chip")
         if any(k not in r for k in ("score", "success", "n_turns", "n_invalid_actions")):
             problems.append(f"episode {r.get('seed')} lacks score, success, n_turns or n_invalid_actions")
-    if meta.get("kind") == "model":
+    interface = meta.get("interface", "json")
+    if interface not in INTERFACES:
+        problems.append(f"meta.json: interface must be one of {INTERFACES}")
+    elif interface == "schedule":
+        if meta.get("kind") != "model" or tier != SCHEDULE_TIER:
+            problems.append(f"meta.json: the schedule interface takes model entries on tier {SCHEDULE_TIER}")
+        try:
+            requests = load_requests(folder)
+        except (OSError, ValueError, KeyError) as error:
+            return problems + [f"requests.jsonl.gz: unreadable: {error}"]
+        problems += [f"requests.jsonl.gz: no requests for episode {k}" for k in keys if k not in requests]
+    elif meta.get("kind") == "model":
         problems += [f"actions.jsonl: no actions for episode {k}" for k in keys if k not in actions]
     return problems
 
@@ -139,13 +168,23 @@ def replay(tier: str, seed: int, actions: list, discovery: bool = True) -> float
     return float(env.score()["score"])
 
 
+def replay_requests(tier: str, seed: int, turns: list) -> float:
+    """The score of a code-interface episode replayed from its stored requests: event lists and commits go to the
+    environment again, in order. Nothing the model wrote is run, and no sandbox is started."""
+    from chipcal.schedule.runner import replay_score
+    return float(replay_score(tier, seed, turns)["score"])
+
+
 def verify(folder: Path, chips: int) -> list[str]:
     """Recompute the scores of ``chips`` episodes, chosen from the folder name, and compare them with the rows."""
     meta, rows, actions = load(folder)
+    requests = load_requests(folder) if meta.get("interface") == "schedule" else {}
     rng = random.Random(int(hashlib.sha256(folder.name.encode()).hexdigest(), 16))
     problems = []
     for r in rng.sample(rows, min(chips, len(rows))):
-        if meta["kind"] == "model":
+        if meta.get("interface") == "schedule":
+            got = replay_requests(meta["tier"], r["seed"], requests[(r["seed"], r["sample"])])
+        elif meta["kind"] == "model":
             got = replay(meta["tier"], r["seed"], actions[(r["seed"], r["sample"])], meta.get("discovery", True))
         else:
             got = run_one(dict(tier=meta["tier"], seed=r["seed"], chain=tiers.sample(meta["tier"], r["seed"]).chain,
@@ -191,9 +230,12 @@ def render() -> str:
             if meta.get("caveat"):
                 name += f" ({meta['caveat']})"
             evidence = "actions, replayable" if meta["kind"] == "model" else f"code: `{meta['policy']}`"
+            if meta.get("interface") == "schedule":
+                evidence = "schedules, replayable"
             parse = f"{s['parse']:.3f}" if meta["kind"] == "model" else "–"
             norm = f"{s['normalized']:.3f}" if s["normalized"] is not None else "–"
-            return (f"| {rank} | {name} | {meta['track']} | {s['chips']} × {s['samples']} "
+            track = meta["track"] + (", code interface" if meta.get("interface") == "schedule" else "")
+            return (f"| {rank} | {name} | {track} | {s['chips']} × {s['samples']} "
                     f"| **{s['calibrated']} / {s['episodes']}** ({100 * s['rate_lo']:.0f}–{100 * s['rate_hi']:.0f} %) "
                     f"| {s['mean']:.3f} ({s['lo']:.3f}–{s['hi']:.3f}) | {norm} "
                     f"| {s['invalid']:.3f} | {parse} | {evidence} | {meta['date']} |")
@@ -360,10 +402,18 @@ def new(args) -> None:
             "chipcal_version": args.chipcal_version, "date": out.name[:10], "submitter": args.submitter,
             **({"model": args.model} if args.kind == "model" else {"policy": rows[0]["policy"]}),
             **({"prompt_addendum_sha256": args.prompt_sha256} if args.prompt_sha256 else {}),
+            **({"interface": "schedule"} if args.interface == "schedule" else {}),
             "settings": json.loads(args.settings), "notes": args.notes, "link": args.link}
     (out / "meta.json").write_text(json.dumps(meta, indent=2) + "\n")
     (out / "episodes.jsonl").write_text("".join(json.dumps(r) + "\n" for r in sorted(rows, key=lambda r: (r["seed"], r["sample"]))))
-    if args.kind == "model":
+    if args.interface == "schedule":
+        from chipcal.schedule.runner import read_requests, write_gz
+        lines = []
+        for r in sorted(rows, key=lambda r: (r["seed"], r["sample"])):
+            turns = read_requests(src / "episodes" / f"{r['tier']}-{r['seed']}-{r['sample']}")
+            lines.append(json.dumps({"seed": r["seed"], "sample": r["sample"], "turns": turns}, separators=(",", ":")) + "\n")
+        write_gz(out / "requests.jsonl.gz", "".join(lines))
+    elif args.kind == "model":
         lines = []
         for r in sorted(rows, key=lambda r: (r["seed"], r["sample"])):
             transcript = src / "episodes" / f"{r['tier']}-{r['seed']}-{r['sample']}" / "transcript.json"
@@ -383,6 +433,7 @@ def main():
     n.add_argument("--kind", choices=KINDS, required=True)
     n.add_argument("--model")
     n.add_argument("--track", choices=list(TRACKS), required=True)
+    n.add_argument("--interface", choices=INTERFACES, default="json", help="schedule: a code-interface run (requests.jsonl.gz)")
     n.add_argument("--submitter", required=True)
     n.add_argument("--chipcal-version", default="0.1.0")
     n.add_argument("--prompt-sha256", help="sha256 of the --prompt-addendum file (guided track)")

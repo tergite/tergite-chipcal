@@ -2,6 +2,9 @@
 
     python -m chipcal.run --tier 2q1c --seed 3000000 --out runs/demo \\
         --base-url http://127.0.0.1:8000/v1 --model Qwen/Qwen3.8-27B
+
+``--interface schedule`` runs the code interface instead: the model writes Quantify code, which runs in a sandbox
+(see ``chipcal.schedule``). The default is the JSON interface, unchanged.
 """
 from __future__ import annotations
 
@@ -163,6 +166,12 @@ def run(tier, seed, out, *, client, visual=True, temperature=.7, max_turns=None,
         raise
 
 
+def run_schedule(tier, seed, out, **options):
+    """One episode of the code interface (``chipcal.schedule.runner.run``)."""
+    from chipcal.schedule.runner import run as run_code
+    return run_code(tier, seed, out, **options)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--tier', type=tiers.tier_name, default='2q1c', help='2q1c, 3q2c, 5q4c, or procedural <n>q-<difficulty>')
@@ -177,9 +186,22 @@ def main():
     parser.add_argument('--max-turns', type=int, help='override the tier turn cap')
     parser.add_argument('--request-timeout', type=float, default=1800)
     parser.add_argument('--text-only', action='store_true', help='no plot images (text analysis instead)')
+    parser.add_argument('--interface', choices=('json', 'schedule'), default='json',
+                        help='json: node actions (default); schedule: Quantify code run in a sandbox (tier 2q1c)')
+    parser.add_argument('--sandbox', choices=('bubblewrap', 'docker'), help='schedule interface: the sandbox to use '
+                        '(default: the first that works here)')
+    parser.add_argument('--code-tokens', type=int, default=4096, help='schedule interface: tokens of a reply after its thinking')
     args = parser.parse_args()
     if args.temperature < 0 or not 0 < args.top_p <= 1 or args.request_timeout <= 0 or args.thinking_tokens < 1:
         parser.error('invalid sampling or timeout settings')
+    if args.interface == 'schedule':
+        from chipcal.schedule import sandbox as sandboxmod
+        from chipcal.schedule.runner import code_client
+        client = code_client(args.model, args.base_url, api_key=args.api_key, thinking_tokens=args.thinking_tokens,
+                             code_tokens=args.code_tokens, top_p=args.top_p, timeout=args.request_timeout)
+        run_schedule(args.tier, args.seed, args.out, client=client, temperature=args.temperature, max_turns=args.max_turns,
+                     sandbox=sandboxmod.provider(args.sandbox))
+        return
     client = openai_client(args.model, args.base_url, api_key=args.api_key, thinking_tokens=args.thinking_tokens,
                            top_p=args.top_p, timeout=args.request_timeout)
     run(args.tier, args.seed, args.out, client=client, visual=not args.text_only, temperature=args.temperature,
