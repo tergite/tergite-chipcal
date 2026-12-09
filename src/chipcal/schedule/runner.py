@@ -206,10 +206,7 @@ def replay_score(tier, seed, turns, max_turns=None) -> dict:
     """The score of an episode replayed from its request log: no model, no sandbox, no submitted code."""
     from chipcal.schedule.session import replay
     session = replay(make_env(tier, seed, max_turns), turns)
-    if not session.over:                      # a log that ends before its episode did is scored as stopped there
-        session.begin_turn()
-        session.handle({"op": "stop"})
-        session.end_turn()
+    session.finish()                          # a log that ends before its episode did is scored as stopped there
     return session.score()
 
 

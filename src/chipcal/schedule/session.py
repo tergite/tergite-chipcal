@@ -138,6 +138,14 @@ class Session:
             record["end"] = self.end_reason
         (self._sink or self.log.append)(record)
 
+    def finish(self) -> None:
+        """End an episode that nothing will continue (the model's side of the conversation is gone, or a log ends
+        before its episode did): one last turn that holds a stop request, so the chip is scored as it stands."""
+        if not self.over:
+            self.begin_turn()
+            self.handle({"op": "stop"})
+            self.end_turn()
+
     def _force_stop(self, reason):
         result = self.chain_env.step({"stop": True})
         self._finish(result, reason)
