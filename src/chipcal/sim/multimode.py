@@ -132,6 +132,12 @@ class MultimodeSettings:
             raise ValueError("pulse_solver must be batched or reference")
 
 
+# Sweep points integrated together by flux_pulse_many. A batch shares one time step (from its highest
+# frequency) and one step table (from its largest amplitude), so a point's result depends on its batch:
+# whoever splits a sweep must cut it at multiples of this number.
+PULSE_BATCH = 16
+
+
 @lru_cache(maxsize=256)
 def _soft_square_samples(count):
     window = windows.hann(max(3, count//2))
@@ -320,9 +326,9 @@ class Cell:
     def flux_pulse_many(self, rho, frequencies, amplitudes, duration, *, rotating=True):
         """``flux_pulse`` for a batch of (frequency, amplitude) pairs sharing one duration.
 
-        Returns shape (batch, *rho.shape). Every member uses the time grid of the
-        highest frequency, so none is integrated more coarsely than
-        ``flux_pulse_reference`` integrates it alone.
+        Returns shape (batch, *rho.shape). A batch above ``PULSE_BATCH`` points is integrated in consecutive
+        sub-batches of that size. Every member of a sub-batch uses the time grid of the sub-batch's highest
+        frequency, so none is integrated more coarsely than ``flux_pulse_reference`` integrates it alone.
         """
         s, t = self.settings, self.theta
         frequencies, amplitudes = np.broadcast_arrays(np.asarray(frequencies, float).ravel(),
@@ -334,10 +340,11 @@ class Cell:
         rho = np.asarray(rho)
         if duration == 0:
             return np.broadcast_to(rho, (batch, *rho.shape)).copy()
-        if batch > 16:
+        if batch > PULSE_BATCH:
             # Larger batches overflow cache in the per-block step arrays (measured optimum 16).
-            return np.concatenate([self.flux_pulse_many(rho, frequencies[i:i+16], amplitudes[i:i+16], duration,
-                                                        rotating=rotating) for i in range(0, batch, 16)])
+            return np.concatenate([self.flux_pulse_many(rho, frequencies[i:i+PULSE_BATCH], amplitudes[i:i+PULSE_BATCH],
+                                                        duration, rotating=rotating)
+                                   for i in range(0, batch, PULSE_BATCH)])
         if s.extra_modes or s.pulse_solver == "reference":
             return np.stack([self.flux_pulse_reference(rho, f, a, duration, rotating=rotating)
                              for f, a in zip(frequencies, amplitudes)])

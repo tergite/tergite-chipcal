@@ -4,10 +4,11 @@ The y_* variables remain three-state counts for existing policies. iq_* and
 iq_std_* are complex integrated-IQ statistics of the very same simulated shots.
 No hidden Hamiltonian parameters or exact populations enter those variables.
 
-The independent slices of a sweep (DC-spectroscopy bias rows, chevron durations, parametrization grid chunks)
-run on CHIPCAL_SIM_WORKERS processes (default 1, serial). The populations are identical either way, and the
-shots are drawn afterwards in this process, so a measurement does not depend on the worker count. The workers
-start by forkserver, which re-imports the calling script: guard its entry point with ``if __name__ == "__main__"``.
+The independent slices of a sweep (DC-spectroscopy bias rows, chevron durations, whole solver batches of a
+parametrization grid) run on CHIPCAL_SIM_WORKERS processes (default 1, serial). Every slice is the same call
+with the same arguments for any worker count, so the populations are identical, and the shots are drawn
+afterwards in this process: a measurement does not depend on the worker count. The workers start by forkserver,
+which re-imports the calling script: guard its entry point with ``if __name__ == "__main__"``.
 """
 import multiprocessing
 import multiprocessing.util
@@ -19,7 +20,7 @@ import xarray as xr
 
 from chipcal.core.actions import axis_values
 from chipcal.sim import readout
-from chipcal.sim.multimode import Cell, conjugate, rotation, pair_populations
+from chipcal.sim.multimode import PULSE_BATCH, Cell, conjugate, rotation, pair_populations
 
 
 _POOL = None
@@ -50,6 +51,18 @@ def _close_pool():
         _POOL.shutdown(wait=False, cancel_futures=True)
         for worker in workers:
             worker.terminate()
+
+
+def _batch_chunks(points: int, workers: int):
+    """[(start, stop)] cutting ``points`` sweep points into at most ``workers`` runs of whole solver batches.
+
+    ``flux_pulse_many`` integrates a sweep in consecutive batches of PULSE_BATCH points, and a point's result
+    depends on the batch it is in. Cutting only at batch boundaries hands every worker count the same batches,
+    so the populations are those of the serial path whatever CHIPCAL_SIM_WORKERS is.
+    """
+    batches = -(-points // PULSE_BATCH)
+    groups = [g for g in np.array_split(np.arange(batches), max(1, min(workers, batches))) if g.size]
+    return [(int(g[0])*PULSE_BATCH, min(points, int(g[-1] + 1)*PULSE_BATCH)) for g in groups]
 
 
 def _spectroscopy_row(theta, bias, frequencies, drive, transition, duration, amplitude):
@@ -197,12 +210,13 @@ def _populations(theta, k, action):
                 "cz_pulse_amplitudes": axis_values(sw["cz_pulse_amplitudes"])}
         duration = float(sw.get("cz_pulse_duration", 280e-9))
         f, a = np.meshgrid(axes["cz_pulse_frequencies"], axes["cz_pulse_amplitudes"], indexing="ij")
-        chunks = list(zip(np.array_split(f.ravel(), _workers()), np.array_split(a.ravel(), _workers())))
-        jobs = [(theta, float(bias), fc, ac, duration) for bias in axes["dc_currents"] for fc, ac in chunks if fc.size]
+        f, a = f.ravel(), a.ravel()
+        chunks = [(f[i:j], a[i:j]) for i, j in _batch_chunks(f.size, _workers())]
+        jobs = [(theta, float(bias), fc, ac, duration) for bias in axes["dc_currents"] for fc, ac in chunks]
         parts = iter(_map(_pulse_marginals, jobs))
         for bias in axes["dc_currents"]:
             c = Cell(theta, bias)
-            done = [next(parts) for fc, _ in chunks if fc.size]
+            done = [next(parts) for _ in chunks]
             pc, pt = np.concatenate([d[0] for d in done]), np.concatenate([d[1] for d in done])
             for i in range(f.size):
                 append(c, (pc[i], pt[i]))
