@@ -87,7 +87,8 @@ def test_an_episode_leaves_logs_that_replay_to_its_score(finished):
     assert [t["status"] for t in transcript["turns"]] == ["ok"]*9
     assert score["n_turns"] == 9 and score["n_rejected_requests"] == 0 and score["n_sandbox_failures"] == 0
     assert score["discovery_fraction"] == 1.0 and score["final_rb_fidelity_per_coupler"]["c0"] > 0
-    assert sorted(p.name for p in out.iterdir()) == ["requests.jsonl.gz", "run.json", "transcript.json", "turns.jsonl"]
+    assert sorted(p.name for p in out.iterdir()) == ["measurements", "replies.jsonl.gz", "requests.jsonl.gz", "run.json",
+                                                     "transcript.json", "turns.jsonl"]
     run = json.loads((out / "run.json").read_text())
     assert run["status"] == "complete" and run["interface"] == "schedule" and run["client"]["qblox-scheduler"] == "1.1.1"
     # The default level of guidance is "full"; the run says which reference material its sandbox held.
@@ -99,6 +100,51 @@ def test_an_episode_leaves_logs_that_replay_to_its_score(finished):
     again = runner.replay_score("2q1c", SEED, requests)
     assert again["score"] == score["score"] and again["final_rb_details"] == score["final_rb_details"]
     assert again["lab_time_s"] == score["lab_time_s"] and again["n_protocol_requests"] == score["n_protocol_requests"]
+
+
+def test_an_episode_keeps_what_the_lab_answered(finished, tmp_path):
+    """Every reply the code received is in replies.jsonl.gz, in the order of the request log, and the values of
+    every run are in measurements/. A replay of the request log writes the same files, byte for byte."""
+    out, transcript, _ = finished
+    requests, replies = runner.read_requests(out), runner.read_replies(out)
+    logged = [(record["turn"], k, request["op"]) for record in requests for k, request in enumerate(record["requests"], 1)]
+    assert [(r["turn"], r["request"], r["op"]) for r in replies] == logged and len(logged) == transcript["score"]["n_protocol_requests"]
+    assert json.loads((out / "run.json").read_text())["measurements"] is True
+    runs = [r for r in replies if r["op"] == "run"]
+    assert len(runs) == 6 and all(r["ok"] and "bins" not in r and r["lab_time_s"] > 0 for r in runs)
+    assert sorted(p.name for p in (out / "measurements").iterdir()) == sorted(r["measurement"] for r in runs)
+    kept = json.loads(gzip.open(out / "measurements" / runs[0]["measurement"], "rt").read())
+    assert (kept["turn"], kept["request"], kept["kind"]) == (runs[0]["turn"], runs[0]["request"], "discovery")
+    channel, index, i, q = kept["bins"][0][0]
+    assert len(kept["bins"]) == 1 and len(kept["bins"][0]) == 81 and (channel, index) == (0, 0) and isinstance(i, float) and isinstance(q, float)
+    # What a benchmark answered is on record, not only what the code chose to print of it.
+    (benchmark,) = [r for r in replies if r["op"] == "benchmark"]
+    assert benchmark["ok"] and {"F_hat", "F_lcb", "passed", "lab_time_s", "remaining_s"} <= set(benchmark)
+    assert replies[-1]["op"] == "stop" and replies[-1]["ended"] and replies[-1]["end_reason"] == "stop"
+    again = runner.keep_replies("2q1c", SEED, requests, tmp_path / "again")
+    assert again["score"] == transcript["score"]["score"] and sorted(p.name for p in (tmp_path / "again").iterdir()) == ["measurements", "replies.jsonl.gz"]
+    assert (tmp_path / "again" / "replies.jsonl.gz").read_bytes() == (out / "replies.jsonl.gz").read_bytes()
+    for path in (out / "measurements").iterdir():
+        assert (tmp_path / "again" / "measurements" / path.name).read_bytes() == path.read_bytes()
+
+
+def test_a_listener_that_fails_costs_its_record_and_nothing_else():
+    """Keeping the replies must never change an episode: the listener's errors stop at the session."""
+    quiet, loud = session("2q1c", SEED), session("2q1c", SEED)
+    heard = []
+
+    def listener(turn_number, k, logged, reply):
+        heard.append((turn_number, k, logged["op"], reply["ok"]))
+        raise OSError("the disk is full")
+    loud.on_reply = listener
+    requests = [{"op": "state"}, {"op": "nonsense"}, scan_request(quiet, "q0", "readout", 6.6e9)[2]]
+    assert ev.dumps(turn(loud, *requests)) == ev.dumps(turn(quiet, *requests))
+    assert heard == [(1, 1, "state", True), (1, 2, "malformed", False), (1, 3, "run", True)]
+    assert ev.dumps(loud.log) == ev.dumps(quiet.log) and loud.counters == quiet.counters
+    problems, records = [], []
+    keeper = runner.reply_keeper(Path("/nonexistent/folder"), records.append, problems)
+    keeper(1, 1, {"op": "run"}, {"ok": True, "kind": "discovery", "bins": [[[0, 0, 0.0, 0.0]]]})
+    assert problems == ["turn 1 request 1: FileNotFoundError"] and records == []
 
 
 def test_a_finished_episode_is_returned_as_recorded(finished):
@@ -116,6 +162,8 @@ def test_what_the_model_saw_holds_no_hidden_value_and_no_clock(finished):
     shown = json.dumps(model.seen)
     assert_no_hidden_values(shown, chain)
     logs = (out / "turns.jsonl").read_text() + gzip.open(out / "requests.jsonl.gz", "rt").read()
+    logs += gzip.open(out / "replies.jsonl.gz", "rt").read()
+    logs += "".join(gzip.open(path, "rt").read() for path in sorted((out / "measurements").iterdir()))
     assert_no_hidden_values(logs, chain)
     for text in (shown, logs):
         assert str(Path.home()) not in text
@@ -179,6 +227,10 @@ def test_an_interrupted_run_resumes_from_its_logs(finished, tmp_path):
     assert rest.calls == 5 and resumed["turns"] == transcript["turns"] and resumed["score"] == transcript["score"]
     assert runner.read_requests(tmp_path / "run") == runner.read_requests(out)
     assert json.loads((tmp_path / "run" / "run.json").read_text())["segments"] == 2
+    # The replies of the two segments are the whole episode's, once each.
+    assert (tmp_path / "run" / "replies.jsonl.gz").read_bytes() == (out / "replies.jsonl.gz").read_bytes()
+    assert {p.name: p.read_bytes() for p in (tmp_path / "run" / "measurements").iterdir()} \
+        == {p.name: p.read_bytes() for p in (out / "measurements").iterdir()}
 
 
 def test_the_leaderboard_verifies_a_code_entry_from_its_requests_alone(finished, tmp_path, monkeypatch):
@@ -230,8 +282,11 @@ def test_an_episode_runs_at_one_level_of_guidance(finished, tmp_path):
     for level in ("none", "full"):
         folder = tmp_path / level
         made = runner.run("2q1c", SEED, folder, client=Scripted([block(look), block("lab.stop()")]), sandbox=guided(),
-                          limits=LIMITS, guidance=level)
+                          limits=LIMITS, guidance=level, save_measurements=level == "full")
         run = json.loads((folder / "run.json").read_text())
+        # Keeping the lab's replies is a switch of the run; without it the folder holds the two logs only.
+        assert run["measurements"] == (level == "full") == (folder / "replies.jsonl.gz").exists()
+        assert not (folder / "measurements").exists() and len(runner.read_replies(folder)) == (1 if level == "full" else 0)
         assert made["guidance"] == level == runner.guidance_of(run) and ("reference" in run["guidance"]) == (level == "full")
         assert ("REFERENCE MATERIAL" in made["system_prompt"]) == (level == "full")
         seen[level] = made["turns"][0]["observation"].splitlines()[0]

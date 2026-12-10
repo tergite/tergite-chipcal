@@ -44,8 +44,8 @@ vf-eval tergite-chipcal-env -m <model> --env.taskset.interface schedule      # t
 ```
 
 The run folder holds `transcript.json` (every turn: the model's reply, the code that ran, what it printed),
-`requests.jsonl.gz` (what the environment executed: the episode, for every purpose of scoring) and `run.json`
-(the score).
+`requests.jsonl.gz` (what the environment executed: the episode, for every purpose of scoring), `run.json`
+(the score) and what the lab answered: `replies.jsonl.gz` and `measurements/` ([below](#logs-replay-and-the-leaderboard)).
 
 The pinned versions are qblox-scheduler 1.1.1 and qblox-instruments 1.1.1. The system prompt states them and the
 argument names of this release, because models know the older quantify-scheduler better. The pins are in
@@ -419,6 +419,14 @@ replies and the logs do not.
 run, every commit, benchmark and stop, and a marker for every refused request. `chipcal.schedule.runner.replay_score`
 gives the score again from it, with no model, no sandbox and none of the model's code. The file is the same bytes
 for the same episode.
+
+A run also keeps what the lab answered, so that an episode can be studied and published without simulating it
+again. `replies.jsonl.gz` has one record per request, in the order of the request log: the reply the code received
+(the fitted fidelity of a benchmark, the reason of a refusal, the lab time charged), without the values of a run.
+Those are in `measurements/turn_<n>_run_<k>.json.gz`, one file for run `k` of reply `n`:
+`{"turn", "request", "kind", "bins"}`, where `bins` holds one list per pass of `[channel, index, I, Q]`. Nothing
+reads these files back, and they hold nothing the code was not sent. `chipcal.schedule.runner.keep_replies` writes
+them again from a request log, the same bytes; `--no-save-measurements` of `scripts/evaluate.py` leaves them out.
 
 A leaderboard entry of this track is a model entry with `"interface": "schedule"` in `meta.json`; it holds
 `requests.jsonl.gz` in place of `actions.jsonl`, and `python scripts/leaderboard.py verify` replays the stored

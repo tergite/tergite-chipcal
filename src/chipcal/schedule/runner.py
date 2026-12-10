@@ -10,6 +10,11 @@ and the same score, without the model and without its code. The second is the tr
 episode resumes from the two (``chipcal.schedule.episode.Episode.resume``). A finished one leaves
 ``requests.jsonl.gz``, ``transcript.json`` and ``run.json``.
 
+Unless told not to, a run also keeps what the lab answered, so that an episode can be studied and published
+without simulating it again: ``replies.jsonl`` (``.gz`` when finished), one record per request with the reply the
+code received, and ``measurements/turn_<n>_run_<k>.json.gz``, the values each run returned. Nothing reads these
+files back; ``keep_replies`` writes them again from a request log.
+
 An episode runs at one level of guidance (``chipcal.schedule.prompt``): ``full``, the default, gives the model the
 reference material of the sandbox and the guidance sections of the prompt; ``none`` is the bare interface.
 ``run.json`` records the level and, for ``full``, which material it was.
@@ -19,6 +24,7 @@ from __future__ import annotations
 import gzip
 import json
 import os
+import shutil
 import time
 from pathlib import Path
 
@@ -105,13 +111,69 @@ def _rewrite(path: Path, records: list) -> None:
     temporary.replace(path)
 
 
-def write_gz(path, text: str) -> None:
+def write_gz(path, text: str, level: int = 9) -> None:
     """``text`` gzipped at ``path``; the same text always gives the same bytes (no time or name in the header)."""
     path = Path(path)
     temporary = path.with_suffix(path.suffix + ".tmp")
-    with open(temporary, "wb") as raw, gzip.GzipFile(filename="", fileobj=raw, mode="wb", compresslevel=9, mtime=0) as handle:
+    with open(temporary, "wb") as raw, gzip.GzipFile(filename="", fileobj=raw, mode="wb", compresslevel=level, mtime=0) as handle:
         handle.write(text.encode())
     temporary.replace(path)
+
+
+def reply_keeper(out, sink, problems=None):
+    """A listener for ``Session.on_reply`` that keeps what the lab answers in the episode folder ``out``.
+
+    ``sink(record)`` receives one record per request: its turn, its number in the turn, the request's op and the
+    reply the code received, without the values of a run. Those go to ``measurements/turn_<n>_run_<k>.json.gz``
+    ({"turn", "request", "kind", "bins"}: one list per pass of [channel, index, I, Q], lists of shots where the
+    schedule kept them) and the record names the file. The event list that produced them is request ``k`` of turn
+    ``n`` in the request log. A reply that cannot be written is counted in ``problems`` (a list) and dropped."""
+    folder = Path(out) / "measurements"
+
+    def keep(turn, k, logged, reply):
+        try:
+            record = {"turn": turn, "request": k, "op": logged.get("op"),
+                      **{key: value for key, value in reply.items() if key != "bins"}}
+            if "bins" in reply:
+                name = f"turn_{turn:03d}_run_{k:02d}.json.gz"
+                folder.mkdir(exist_ok=True)
+                write_gz(folder / name, ev.dumps({"turn": turn, "request": k, "kind": reply.get("kind"),
+                                                  "bins": reply["bins"]}), level=6)
+                record["measurement"] = name
+            sink(record)
+        except Exception as error:            # noqa: BLE001 - the episode goes on without this record
+            if problems is not None:
+                problems.append(f"turn {turn} request {k}: {type(error).__name__}")
+    return keep
+
+
+def read_replies(folder) -> list:
+    """The reply log of an episode folder, finished or not; empty for a run that kept none."""
+    folder = Path(folder)
+    if (folder / "replies.jsonl").exists():
+        return _records(folder / "replies.jsonl")
+    if not (folder / "replies.jsonl.gz").exists():
+        return []
+    with gzip.open(folder / "replies.jsonl.gz", "rt") as handle:
+        return [json.loads(line) for line in handle if line.strip()]
+
+
+def keep_replies(tier, seed, turns, out, max_turns=None) -> dict:
+    """Write the replies and measurements of an episode into ``out`` from its request log alone, and return the
+    replayed score: for a run that kept none, or to check one that did (the files come out byte for byte)."""
+    from chipcal.schedule.session import replay
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    shutil.rmtree(out / "measurements", ignore_errors=True)
+    records, problems = [], []
+    session = replay(make_env(tier, seed, max_turns), turns, on_reply=reply_keeper(out, records.append, problems))
+    session.on_reply = None                   # the stop of a log that ends early is not a reply of the episode
+    session.finish()
+    if problems:
+        raise RuntimeError(f"replies not written: {problems[:3]}")
+    (out / "replies.jsonl").unlink(missing_ok=True)
+    write_gz(out / "replies.jsonl.gz", "".join(ev.dumps(record) + "\n" for record in records))
+    return session.score()
 
 
 def read_requests(folder) -> list:
@@ -136,12 +198,14 @@ def guidance_of(metadata: dict) -> str:
 
 
 def run(tier, seed, out, *, client, temperature=.7, max_turns=None, resume=True, sandbox=None, limits=None,
-        history_chars=HISTORY_CHARS, guidance="full") -> dict:
+        history_chars=HISTORY_CHARS, guidance="full", save_measurements=True) -> dict:
     """One episode of the code interface on chip ``seed``; returns the transcript (``transcript.json``).
 
     ``sandbox`` is a provider from ``chipcal.schedule.sandbox`` (the first that works here when None). With
     ``resume`` an interrupted episode continues from its logs and a finished one is returned as recorded.
-    ``guidance`` is "full" (reference material in the sandbox, guidance sections in the prompt) or "none"."""
+    ``guidance`` is "full" (reference material in the sandbox, guidance sections in the prompt) or "none".
+    ``save_measurements`` keeps the lab's replies and the values of every run in the folder (``reply_keeper``);
+    an interrupted episode goes on as it started, with them or without."""
     from chipcal.run import atomic_json
     out, tier = Path(out), tiers.get(tier)
     if tier.name != TIER:
@@ -161,17 +225,21 @@ def run(tier, seed, out, *, client, temperature=.7, max_turns=None, resume=True,
     provider = sandbox or sandboxmod.provider()
     limits = limits or sandboxmod.Limits()
     material = {"level": guidance, **({"reference": sandboxmod.reference_pins()} if guidance == "full" else {})}
+    # An episode keeps the lab's replies from its first turn or not at all: a folder goes on as it started.
+    keeping = bool(save_measurements) if previous is None else bool(previous.get("measurements"))
     metadata = dict(tier=tier.name, seed=int(seed), split=tiers.split_of(seed), generator=tiers.GENERATOR_VERSION,
                     interface="schedule", temperature=temperature, started=time.time(), status="running",
                     resumed=bool(previous), segments=int((previous or {}).get("segments", 0)) + 1,
-                    sandbox=provider.name, client=sandboxmod.pins(), guidance=material,
+                    sandbox=provider.name, client=sandboxmod.pins(), guidance=material, measurements=keeping,
                     limits=dict(cpu_s=limits.cpu_s, wall_s=limits.wall_s, memory_bytes=limits.memory_bytes,
                                 output_chars=limits.output_chars))
     atomic_json(out / "run.json", metadata)
     requests_path, turns_path, packed = out / "requests.jsonl", out / "turns.jsonl", out / "requests.jsonl.gz"
-    if packed.exists() and not requests_path.exists():     # interrupted between packing the log and finishing
-        with gzip.open(packed, "rt") as handle:
-            requests_path.write_text(handle.read())
+    replies_path, replies_packed = out / "replies.jsonl", out / "replies.jsonl.gz"
+    for path, gz in ((requests_path, packed), (replies_path, replies_packed)):
+        if gz.exists() and not path.exists():              # interrupted between packing the log and finishing
+            with gzip.open(gz, "rt") as handle:
+                path.write_text(handle.read())
 
     def fresh():
         return make_env(tier, seed, max_turns)
@@ -183,6 +251,11 @@ def run(tier, seed, out, *, client, temperature=.7, max_turns=None, resume=True,
             if previous is not None and count:
                 _rewrite(requests_path, stored_requests[:count])
                 _rewrite(turns_path, stored_turns[:count])
+                if keeping:                                 # without what a turn cut short left behind
+                    _rewrite(replies_path, [r for r in _records(replies_path) if r["turn"] <= count])
+                    for path in (out / "measurements").glob("turn_*_run_*.json.gz"):
+                        if int(path.name.split("_")[1]) > count:
+                            path.unlink()
                 turns = stored_turns[:count]
                 first = first_message(Session(fresh()).state())
                 episode = Episode.resume(fresh, box, stored_requests[:count], turns, request_sink=_append(requests_path),
@@ -190,11 +263,16 @@ def run(tier, seed, out, *, client, temperature=.7, max_turns=None, resume=True,
             else:
                 for path in (requests_path, turns_path):
                     path.write_text("")
-                for path in (packed, out / "transcript.json"):
+                for path in (packed, out / "transcript.json", replies_path, replies_packed):
                     path.unlink(missing_ok=True)
+                shutil.rmtree(out / "measurements", ignore_errors=True)
                 episode = Episode(Session(fresh(), sink=_append(requests_path)), box, sink=_append(turns_path, turns))
                 first = episode.start()
             session = episode.session
+            lost = []
+            if keeping:
+                replies_path.touch()
+                session.on_reply = reply_keeper(out, _append(replies_path), lost)
             system = system_prompt(max_turns=session.max_turns, limits=limits, code_chars=CODE_CHARS, guidance=guidance)
             while not episode.over:
                 completion = client.generate(conversation(system, first, turns, history_chars), temperature=temperature)
@@ -210,6 +288,11 @@ def run(tier, seed, out, *, client, temperature=.7, max_turns=None, resume=True,
         atomic_json(out / "transcript.json", transcript)
         write_gz(packed, requests_path.read_text())
         requests_path.unlink()
+        if keeping:
+            write_gz(replies_packed, replies_path.read_text())
+            replies_path.unlink()
+            if lost:
+                metadata["measurements_lost"] = lost[:20]
         metadata.update(status="complete", finished=time.time(), score=score)
         atomic_json(out / "run.json", metadata)
         return transcript
@@ -227,4 +310,5 @@ def replay_score(tier, seed, turns, max_turns=None) -> dict:
     return session.score()
 
 
-__all__ = ["code_client", "conversation", "guidance_of", "make_env", "read_requests", "replay_score", "run", "write_gz"]
+__all__ = ["code_client", "conversation", "guidance_of", "keep_replies", "make_env", "read_replies", "read_requests",
+           "replay_score", "reply_keeper", "run", "write_gz"]

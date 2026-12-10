@@ -64,7 +64,7 @@ def run_one(job: dict) -> dict:
                              code_tokens=job.get("code_tokens", 4096), top_p=job.get("top_p", .8))
         out = Path(job["out"]) / "episodes" / f"{tier}-{seed}-{sample}"
         transcript = run_code(tier, seed, out, client=client, temperature=job["temperature"],
-                              guidance=job.get("guidance", "full"))
+                              guidance=job.get("guidance", "full"), save_measurements=job.get("save_measurements", True))
         score = transcript["score"]
         statuses = [t["status"] for t in transcript["turns"]]
         extra.update(interface="schedule", guidance=job.get("guidance", "full"), parse_failures=statuses.count("no_code"),

@@ -77,6 +77,10 @@ class Session:
         self.terminal_reward = None
         self.end_reason = None
         self.log, self._sink = [], sink
+        # A listener: on_reply(turn, k, logged, reply) is told every reply as it is given, the values of a run
+        # included; k counts the turn's requests from 1, logged is the request as the log keeps it. What it
+        # raises is dropped. chipcal.schedule.runner keeps the replies of an episode with it.
+        self.on_reply = None
         self._record = None
         self._turn_requests = self._turn_rejected = 0
         self._settled = None                  # the wall clock after this turn's last charged request, without the
@@ -223,6 +227,11 @@ class Session:
             self._force_stop("request cap")
         if self.over:
             reply = {**reply, "ended": True, "end_reason": self.end_reason}
+        if self.on_reply is not None:
+            try:
+                self.on_reply(self.turn, self._turn_requests, logged, reply)
+            except Exception:                 # noqa: BLE001 - a listener never disturbs the episode
+                pass
         return reply
 
     def _spent(self, result, reply):
@@ -361,9 +370,11 @@ class Session:
         return done
 
 
-def replay(env, turns, sink=None) -> Session:
-    """Run logged turns on a reset environment: the requests again, in order, and nothing else."""
+def replay(env, turns, sink=None, on_reply=None) -> Session:
+    """Run logged turns on a reset environment: the requests again, in order, and nothing else. ``on_reply``
+    listens to the replies (``Session.on_reply``): the simulator is deterministic, so they are the episode's own."""
     session = Session(env, sink)
+    session.on_reply = on_reply
     for record in turns:
         if session.over:
             break
