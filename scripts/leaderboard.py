@@ -18,14 +18,24 @@ verify replays those requests and nothing else; the code the model wrote is neve
 level of guidance its episodes ran at ("guidance": "full" or "none"; chipcal.schedule.prompt). Entries of the code
 interface have a board of their own, a section of LEADERBOARD.md per tier, and a chart of their own: the chips and
 the score are those of the other entries, the task is not, so the two are not ranked together.
+
+A request log is megabytes per episode, too much for the repository once an entry has more than a few chips. Such
+an entry holds requests.json in place of the log: its address in the dataset of runs, its SHA-256 and its size.
+
+    python scripts/leaderboard.py detach leaderboard/submissions/2026-11-01-my-model      # the log leaves the folder
+
+validate needs no network: it checks the pointer, and the log too when it is on this machine. verify downloads the
+log if it must, and uses no file whose hash differs.
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
+import os
 import random
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -48,6 +58,13 @@ REQUIRED = ("name", "kind", "track", "tier", "benchmark", "chipcal_version", "da
 # v0.2 kept the v0.1 chips and recomputed only ceilings, so an episode run on either is an episode on the same chip.
 SAME_CHIPS = ("v0.1", "v0.2")
 SCORE_TOLERANCE = 1e-6
+# The request log of a code-interface entry: the file in its folder, or a pointer to the file in the dataset of runs.
+REQUESTS, POINTER = "requests.jsonl.gz", "requests.json"
+RUNS = "https://huggingface.co/datasets/tergite/tergite-chipcal-runs"
+POINTER_PREFIXES = (RUNS + "/resolve/",)          # a pointer leads to the maintainers' dataset and nowhere else
+STAGING = ROOT / "build" / "hf-runs"              # where scripts/export_runs.py builds that dataset
+REPOSITORY_LOG_BYTES = 5 * 1024**2                # a larger log is not kept in the repository
+MAX_LOG_BYTES = 2 * 1024**3
 
 
 def load(folder: Path) -> tuple[dict, list[dict], dict]:
@@ -62,16 +79,123 @@ def load(folder: Path) -> tuple[dict, list[dict], dict]:
     return meta, rows, actions
 
 
-def load_requests(folder: Path) -> dict:
-    """{(seed, sample): the episode's turns} of a code-interface entry: each turn's protocol requests."""
+def cache_dir() -> Path:
+    """Where request logs taken out of an entry, or downloaded, are kept on this machine."""
+    base = os.environ.get("CHIPCAL_CACHE") or Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "chipcal"
+    return Path(base) / "requests"
+
+
+def sha256_of(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def read_pointer(folder: Path) -> dict | None:
+    """What requests.json of an entry says, or None for an entry without one."""
+    return json.loads((folder / POINTER).read_text()) if (folder / POINTER).exists() else None
+
+
+def pointer_problems(pointer) -> list[str]:
+    if not isinstance(pointer, dict):
+        return [f"{POINTER}: must be an object with url, sha256 and bytes"]
+    problems = []
+    url, digest, size = pointer.get("url"), pointer.get("sha256"), pointer.get("bytes")
+    if not (isinstance(url, str) and url.startswith(POINTER_PREFIXES) and url.endswith("/" + REQUESTS)):
+        problems.append(f"{POINTER}: url must name a {REQUESTS} under {' or '.join(POINTER_PREFIXES)}")
+    if not (isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)):
+        problems.append(f"{POINTER}: sha256 must be 64 hexadecimal digits")
+    if not (isinstance(size, int) and not isinstance(size, bool) and 0 < size <= MAX_LOG_BYTES):
+        problems.append(f"{POINTER}: bytes must be the size of the file")
+    return problems
+
+
+def request_log(folder: Path, fetch: bool = True) -> Path | None:
+    """The request log of a code-interface entry: the file in its folder, or the file its pointer names.
+
+    A pointed-to log is taken from the local build of the dataset (build/hf-runs) or from the cache, and
+    downloaded into the cache when ``fetch``. A file whose size or SHA-256 is not the pointer's is never used.
+    None: the log is not on this machine and was not to be fetched."""
+    if (folder / REQUESTS).exists():
+        return folder / REQUESTS
+    pointer = read_pointer(folder)
+    if pointer is None:
+        raise FileNotFoundError(f"{folder.name} holds neither {REQUESTS} nor {POINTER}")
+    problems = pointer_problems(pointer)
+    if problems:
+        raise ValueError("; ".join(problems))
+    cached = cache_dir() / f"{pointer['sha256']}.jsonl.gz"
+    tier = str(json.loads((folder / "meta.json").read_text()).get("tier", ""))
+    for candidate in (STAGING / tier / folder.name / REQUESTS, cached):
+        if candidate.is_file() and candidate.stat().st_size == pointer["bytes"] and sha256_of(candidate) == pointer["sha256"]:
+            return candidate
+    if not fetch:
+        return None
+    import urllib.request
+    cached.parent.mkdir(parents=True, exist_ok=True)
+    partial = cached.with_name(cached.name + ".part")
+    digest, size = hashlib.sha256(), 0
+    try:
+        with urllib.request.urlopen(pointer["url"], timeout=120) as response, open(partial, "wb") as handle:
+            while size <= pointer["bytes"] and (block := response.read(1 << 20)):
+                size += len(block)
+                digest.update(block)
+                handle.write(block)
+        if size != pointer["bytes"] or digest.hexdigest() != pointer["sha256"]:
+            raise ValueError(f"{pointer['url']} is not the file {POINTER} describes: its size or SHA-256 differs")
+        partial.replace(cached)
+    finally:
+        partial.unlink(missing_ok=True)
+    return cached
+
+
+def _episodes(path: Path):
+    """((seed, sample), line) for every episode of a packed request log. The line is left unparsed: one episode is
+    megabytes of JSON, and most readers want a few of them or only their names."""
     import gzip
-    requests = {}
-    with gzip.open(folder / "requests.jsonl.gz", "rt") as handle:
+    with gzip.open(path, "rt") as handle:
         for line in handle:
             if line.strip():
-                r = json.loads(line)
-                requests[(r["seed"], r["sample"])] = r["turns"]
-    return requests
+                head = re.match(r'\{"seed":\s*(\d+),\s*"sample":\s*(\d+),', line)
+                if head is None:
+                    record = json.loads(line)
+                    yield (record["seed"], record["sample"]), line
+                else:
+                    yield (int(head[1]), int(head[2])), line
+
+
+def request_keys(folder: Path, fetch: bool = False) -> set | None:
+    """The (seed, sample) of every episode in an entry's request log; None when the log is not on this machine."""
+    path = request_log(folder, fetch)
+    return None if path is None else {key for key, _ in _episodes(path)}
+
+
+def load_requests(folder: Path, only=None) -> dict:
+    """{(seed, sample): the episode's turns} of a code-interface entry: each turn's protocol requests. ``only``
+    names the episodes to read (all of them when None)."""
+    return {key: json.loads(line)["turns"] for key, line in _episodes(request_log(folder))
+            if only is None or key in only}
+
+
+def detach(folder: Path, url: str | None = None) -> Path:
+    """Take the request log out of an entry. The folder keeps requests.json (address, SHA-256, size); the file
+    moves to the cache, where verify and scripts/export_runs.py find it. Returns the file's new place."""
+    held = folder / REQUESTS
+    if not held.exists():
+        raise SystemExit(f"{folder} holds no {REQUESTS}")
+    tier = json.loads((folder / "meta.json").read_text())["tier"]
+    pointer = {"url": url or f"{RUNS}/resolve/main/{tier}/{folder.name}/{REQUESTS}",
+               "sha256": sha256_of(held), "bytes": held.stat().st_size}
+    problems = pointer_problems(pointer)
+    if problems:
+        raise SystemExit("; ".join(problems))
+    kept = cache_dir() / f"{pointer['sha256']}.jsonl.gz"
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(held), str(kept))
+    (folder / POINTER).write_text(json.dumps(pointer, indent=2) + "\n")
+    return kept
 
 
 def validate(folder: Path) -> list[str]:
@@ -121,11 +245,18 @@ def validate(folder: Path) -> list[str]:
             problems.append(f"meta.json: an entry of the schedule interface states its guidance, one of {GUIDANCE}")
         problems += [f"episode {r.get('seed')} ran with guidance {r.get('guidance')!r}, the entry states {meta.get('guidance')!r}"
                      for r in rows if r.get("guidance") != meta.get("guidance")]
+        held = folder / REQUESTS
+        if held.exists() and (folder / POINTER).exists():
+            problems.append(f"an entry holds {REQUESTS} or {POINTER}, not both")
+        if held.exists() and held.stat().st_size > REPOSITORY_LOG_BYTES:
+            problems.append(f"{REQUESTS} is {held.stat().st_size / 1024**2:.0f} MB; a log above "
+                            f"{REPOSITORY_LOG_BYTES // 1024**2} MB is kept in the dataset of runs (leaderboard.py detach)")
         try:
-            requests = load_requests(folder)
+            logged = request_keys(folder)
         except (OSError, ValueError, KeyError) as error:
             return problems + [f"requests.jsonl.gz: unreadable: {error}"]
-        problems += [f"requests.jsonl.gz: no requests for episode {k}" for k in keys if k not in requests]
+        if logged is not None:                    # None: the log is in the dataset and not here; verify fetches it
+            problems += [f"requests.jsonl.gz: no requests for episode {k}" for k in keys if k not in logged]
     elif meta.get("kind") == "model":
         problems += [f"actions.jsonl: no actions for episode {k}" for k in keys if k not in actions]
     return problems
@@ -188,10 +319,12 @@ def replay_requests(tier: str, seed: int, turns: list) -> float:
 def verify(folder: Path, chips: int) -> list[str]:
     """Recompute the scores of ``chips`` episodes, chosen from the folder name, and compare them with the rows."""
     meta, rows, actions = load(folder)
-    requests = load_requests(folder) if meta.get("interface") == "schedule" else {}
     rng = random.Random(int(hashlib.sha256(folder.name.encode()).hexdigest(), 16))
+    chosen = rng.sample(rows, min(chips, len(rows)))
+    requests = (load_requests(folder, only={(r["seed"], r["sample"]) for r in chosen})
+                if meta.get("interface") == "schedule" else {})
     problems = []
-    for r in rng.sample(rows, min(chips, len(rows))):
+    for r in chosen:
         if meta.get("interface") == "schedule":
             got = replay_requests(meta["tier"], r["seed"], requests[(r["seed"], r["sample"])])
         elif meta["kind"] == "model":
@@ -468,12 +601,20 @@ def new(args) -> None:
     (out / "meta.json").write_text(json.dumps(meta, indent=2) + "\n")
     (out / "episodes.jsonl").write_text("".join(json.dumps(r) + "\n" for r in sorted(rows, key=lambda r: (r["seed"], r["sample"]))))
     if args.interface == "schedule":
-        from chipcal.schedule.runner import read_requests, write_gz
-        lines = []
-        for r in sorted(rows, key=lambda r: (r["seed"], r["sample"])):
-            turns = read_requests(src / "episodes" / f"{r['tier']}-{r['seed']}-{r['sample']}")
-            lines.append(json.dumps({"seed": r["seed"], "sample": r["sample"], "turns": turns}, separators=(",", ":")) + "\n")
-        write_gz(out / "requests.jsonl.gz", "".join(lines))
+        import gzip
+        from chipcal.schedule.runner import read_requests
+        # One episode at a time: the logs of a hundred episodes are gigabytes of JSON. No time and no name in the
+        # header, so the same episodes give the same file.
+        with open(out / REQUESTS, "wb") as raw, \
+                gzip.GzipFile(filename="", fileobj=raw, mode="wb", compresslevel=9, mtime=0) as packed:
+            for r in sorted(rows, key=lambda r: (r["seed"], r["sample"])):
+                turns = read_requests(src / "episodes" / f"{r['tier']}-{r['seed']}-{r['sample']}")
+                packed.write((json.dumps({"seed": r["seed"], "sample": r["sample"], "turns": turns},
+                                         separators=(",", ":")) + "\n").encode())
+        size = (out / REQUESTS).stat().st_size
+        if size > REPOSITORY_LOG_BYTES:
+            print(f"{REQUESTS} is {size / 1024**2:.0f} MB, too large for the repository: add the run to the dataset "
+                  f"(scripts/export_runs.py add), then run: python scripts/leaderboard.py detach {out}")
     elif args.kind == "model":
         lines = []
         for r in sorted(rows, key=lambda r: (r["seed"], r["sample"])):
@@ -502,6 +643,9 @@ def main():
     n.add_argument("--notes", default="")
     n.add_argument("--link", default=None)
     sub.add_parser("validate")
+    d = sub.add_parser("detach", help="take a code entry's request log out of its folder and leave a pointer")
+    d.add_argument("folder", type=Path)
+    d.add_argument("--url", help="where the log will be in the dataset of runs (default: the entry's run folder)")
     v = sub.add_parser("verify")
     v.add_argument("folders", nargs="+", type=Path)
     v.add_argument("--chips", type=int, default=2)
@@ -518,6 +662,9 @@ def main():
     elif args.cmd == "verify":
         problems = [p for folder in args.folders for p in verify(folder, args.chips)]
         raise SystemExit(1 if problems else 0)
+    elif args.cmd == "detach":
+        kept = detach(args.folder, args.url)
+        print(f"{args.folder / POINTER} written; the log is now {kept}")
     else:
         files = outputs()
         if args.check:

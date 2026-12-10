@@ -71,6 +71,14 @@ requests on the chips and compares the scores. It starts no sandbox and runs no 
 cannot ask the verifier to execute anything. The same rules apply: only what the environment shows the agent, the
 frozen chips, the standard settings (the tier's reply cap, the standard sandbox limits).
 
+A request log is about a megabyte per episode, compressed. The repository keeps logs up to 5 MB, a few chips. A
+larger one is published with the run in the [dataset of runs](https://huggingface.co/datasets/tergite/tergite-chipcal-runs),
+and the entry holds `requests.json` in its place: the log's address there, its size and its SHA-256.
+`python scripts/leaderboard.py detach leaderboard/submissions/<folder>` makes the swap. `validate` then checks the
+pointer and needs no network; `verify` takes the log from this machine or downloads it, and replays no file whose
+hash differs. To submit such an entry from outside, open the pull request with the pointer and send the
+maintainers the log; they publish it with the run.
+
 The code interface has two levels of guidance (`--guidance` of `scripts/evaluate.py`): `full`, the default, gives the
 model reference material in its sandbox (the scheduler's documentation, the public source of a calibration suite,
 worked examples) and the guidance sections of the prompt; `none` is the bare interface. An entry is run at one
@@ -97,8 +105,9 @@ the model saw and the simulated data of every measurement. Publish both together
    ```bash
    python scripts/export_runs.py add leaderboard/submissions/<folder> --results results/<run>
    python scripts/export_runs.py measure leaderboard/submissions/<folder>     # or --index i per episode, in parallel
+   python scripts/leaderboard.py detach leaderboard/submissions/<folder>      # code interface, request log above 5 MB
    python scripts/export_runs.py card
-   python scripts/export_runs.py check      # every model entry on the board has its run
+   python scripts/export_runs.py check      # every model entry on the board has its run, and the request log it names
    ```
 
 3. `python scripts/leaderboard.py render`, commit, merge, then upload:

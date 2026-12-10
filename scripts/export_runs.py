@@ -31,12 +31,13 @@ from pathlib import Path
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from leaderboard import ROOT, SCORE_TOLERANCE, interface_of, load, load_entries, load_requests, rank_key, summary  # noqa: E402
+from leaderboard import (POINTER, REQUESTS, ROOT, SCORE_TOLERANCE, STAGING, interface_of, load, load_entries,  # noqa: E402
+                         load_requests, rank_key, read_pointer, request_log, sha256_of, summary)
 
 from chipcal import tiers  # noqa: E402
 from chipcal.run import measurement_node, save_measurement  # noqa: E402
 
-OUT = ROOT / "build" / "hf-runs"
+OUT = STAGING
 REPO = "tergite/tergite-chipcal-runs"
 GITHUB = "https://github.com/tergite/tergite-chipcal"
 
@@ -67,8 +68,11 @@ def session_script(transcript: dict) -> str:
 
 def add_schedule(meta: dict, rows: list, submission: Path, results: Path, dest: Path) -> None:
     """The files of a code-interface run: what the environment executed and answered, and what the model wrote."""
-    for name in ("meta.json", "episodes.jsonl", "requests.jsonl.gz"):
+    for name in ("meta.json", "episodes.jsonl"):
         shutil.copy2(submission / name, dest / name)
+    log = request_log(submission)                # in the entry, or where its pointer leads (already here, or the cache)
+    if log.resolve() != (dest / REQUESTS).resolve():
+        shutil.copy2(log, dest / REQUESTS)
     for row in rows:
         src, ep = results / "episodes" / episode_id(row), dest / "episodes" / episode_id(row)
         if not (src / "transcript.json").exists():
@@ -134,10 +138,10 @@ def measure(submission: Path, out: Path, index: int | None = None) -> list[str]:
     problems = []
     if interface_of(meta) == "schedule":
         from chipcal.schedule.runner import keep_replies
-        requests = load_requests(submission)
         for row in rows if index is None else [rows[index]]:
             folder = dest / "episodes" / episode_id(row)
-            got = float(keep_replies(meta["tier"], row["seed"], requests[(row["seed"], row["sample"])], folder)["score"])
+            key = (row["seed"], row["sample"])
+            got = float(keep_replies(meta["tier"], row["seed"], load_requests(submission, only={key})[key], folder)["score"])
             ok = abs(got - row["score"]) <= SCORE_TOLERANCE
             print(f"{submission.name}: chip {row['seed']}: recorded {row['score']:.6f}, replayed {got:.6f} "
                   f"{'ok' if ok else 'MISMATCH'}; {len(list((folder / 'measurements').glob('*.json.gz')))} measurements", flush=True)
@@ -414,6 +418,12 @@ def check(out: Path) -> list[str]:
             if bare:
                 problems.append(f"{name}: no replies or no session.py for {', '.join(bare)} (run export_runs.py add, "
                                 "then measure for a run that kept no replies)")
+            # The request log of the run is the one the entry holds or points to: verify replays this file.
+            log, pointer = out / meta["tier"] / name / REQUESTS, read_pointer(ROOT / path)
+            if not log.exists():
+                problems.append(f"{name}: no {REQUESTS} in its run folder (run export_runs.py add)")
+            elif pointer is not None and (log.stat().st_size != pointer.get("bytes") or sha256_of(log) != pointer.get("sha256")):
+                problems.append(f"{name}: {REQUESTS} in its run folder is not the file the entry's {POINTER} describes")
         else:
             bare = [e.name for e in sorted((out / meta["tier"] / name / "episodes").glob("*"))
                     if not any((e / "measurements").glob("*.json.gz"))]

@@ -267,6 +267,82 @@ def test_the_leaderboard_verifies_a_code_entry_from_its_requests_alone(finished,
     assert any("requests.jsonl.gz" in problem for problem in leaderboard.validate(folder))
 
 
+def test_a_request_log_can_live_outside_the_entry(finished, tmp_path, monkeypatch):
+    """A request log too large for the repository: the entry holds its address, size and SHA-256 in its place.
+    Validation stays offline, verification takes the log from this machine or downloads it, and a file with another
+    hash is never used."""
+    import hashlib
+    import urllib.request
+    import leaderboard
+    out, transcript, _ = finished
+    folder = tmp_path / "2026-12-10-scripted-code"
+    folder.mkdir()
+    row = {"tier": "2q1c", "seed": SEED, "sample": 0, "policy": "model", "interface": "schedule", "guidance": "full",
+           **{k: transcript["score"].get(k) for k in ("score", "success", "n_turns", "n_invalid_actions")},
+           "final_rb_fidelity_per_coupler": transcript["score"]["final_rb_fidelity_per_coupler"]}
+    meta = {"name": "Scripted code", "kind": "model", "model": "none", "track": "raw", "tier": "2q1c", "benchmark": "v0.2",
+            "chipcal_version": "0.2.1", "date": "2026-12-10", "submitter": "a test", "interface": "schedule",
+            "guidance": "full"}
+    (folder / "meta.json").write_text(json.dumps(meta))
+    (folder / "episodes.jsonl").write_text(json.dumps(row) + "\n")
+    runner.write_gz(folder / "requests.jsonl.gz", json.dumps({"seed": SEED, "sample": 0, "turns": runner.read_requests(out)},
+                                                              separators=(",", ":")) + "\n")
+    packed = (folder / "requests.jsonl.gz").read_bytes()
+    monkeypatch.setenv("CHIPCAL_CACHE", str(tmp_path / "cache"))
+    monkeypatch.setattr(leaderboard, "STAGING", tmp_path / "no-dataset-build")
+    # The repository keeps small logs only.
+    assert leaderboard.validate(folder) == []
+    monkeypatch.setattr(leaderboard, "REPOSITORY_LOG_BYTES", len(packed) - 1)
+    assert any("kept in the dataset of runs" in problem for problem in leaderboard.validate(folder))
+    kept = leaderboard.detach(folder)
+    pointer = json.loads((folder / "requests.json").read_text())
+    assert not (folder / "requests.jsonl.gz").exists() and kept.read_bytes() == packed and kept.parent == tmp_path / "cache" / "requests"
+    assert pointer == {"url": f"https://huggingface.co/datasets/tergite/tergite-chipcal-runs/resolve/main/2q1c/{folder.name}/requests.jsonl.gz",
+                       "sha256": hashlib.sha256(packed).hexdigest(), "bytes": len(packed)}
+    assert leaderboard.validate(folder) == [] and leaderboard.verify(folder, 1) == []          # the log is in the cache
+    assert leaderboard.load_requests(folder, only={(SEED, 1)}) == {} and list(leaderboard.load_requests(folder)) == [(SEED, 0)]
+
+    def offline(*args, **kwargs):
+        raise AssertionError("no network here")
+    # Not on this machine: validation checks the pointer and asks for nothing; verification downloads the log.
+    served = tmp_path / "dataset" / "requests.jsonl.gz"
+    served.parent.mkdir()
+    kept.rename(served)
+    with monkeypatch.context() as patch:
+        patch.setattr(leaderboard, "POINTER_PREFIXES", ("file://",))
+        (folder / "requests.json").write_text(json.dumps({**pointer, "url": served.as_uri()}))
+        with monkeypatch.context() as cut_off:
+            cut_off.setattr(urllib.request, "urlopen", offline)
+            assert leaderboard.validate(folder) == [] and leaderboard.request_keys(folder) is None
+        assert leaderboard.verify(folder, 1) == [] and kept.read_bytes() == packed
+        # A file that is not the one the entry names is refused, and nothing of it is kept.
+        kept.unlink()
+        served.write_bytes(packed[:-1] + bytes([packed[-1] ^ 1]))
+        with pytest.raises(ValueError, match="SHA-256 differs"):
+            leaderboard.load_requests(folder)
+        assert list(kept.parent.iterdir()) == []
+        served.write_bytes(packed + b"more")
+        with pytest.raises(ValueError, match="size or SHA-256 differs"):
+            leaderboard.load_requests(folder)
+        assert list(kept.parent.iterdir()) == []
+        # The copy in the local build of the dataset is used when it is the file, and passed over when it is not.
+        patch.setattr(leaderboard, "STAGING", tmp_path / "build")
+        staged = tmp_path / "build" / "2q1c" / folder.name / "requests.jsonl.gz"
+        staged.parent.mkdir(parents=True)
+        staged.write_bytes(packed[:-1])
+        assert leaderboard.request_log(folder, fetch=False) is None
+        staged.write_bytes(packed)
+        assert leaderboard.request_log(folder, fetch=False) == staged
+    # A pointer leads to the dataset of runs and nowhere else; an entry holds the log or the pointer.
+    assert any("url must name" in problem for problem in leaderboard.validate(folder))
+    (folder / "requests.json").write_text(json.dumps({**pointer, "sha256": "0" * 63}))
+    assert any("64 hexadecimal digits" in problem for problem in leaderboard.validate(folder))
+    (folder / "requests.json").write_text(json.dumps(pointer))
+    (folder / "requests.jsonl.gz").write_bytes(packed)
+    monkeypatch.setattr(leaderboard, "REPOSITORY_LOG_BYTES", len(packed))
+    assert leaderboard.validate(folder) == ["an entry holds requests.jsonl.gz or requests.json, not both"]
+
+
 def test_a_code_run_is_exported_with_what_was_written_executed_and_answered(finished, tmp_path, monkeypatch):
     """scripts/export_runs.py: the dataset folder of a code-interface entry, its card, and the replay that writes
     the replies of a run that kept none."""
@@ -289,8 +365,13 @@ def test_a_code_run_is_exported_with_what_was_written_executed_and_answered(fini
     leaderboard.main()
     submission = tmp_path / "2026-12-10-a-model-code"
     assert leaderboard.validate(submission) == []
+    # The entry may hold a pointer in place of its request log; the dataset holds the log either way.
+    monkeypatch.setenv("CHIPCAL_CACHE", str(tmp_path / "cache"))
+    packed = (submission / "requests.jsonl.gz").read_bytes()
+    leaderboard.detach(submission)
     export_runs.add(submission, results, hub)
     run = hub / "2q1c" / submission.name
+    assert (run / "requests.jsonl.gz").read_bytes() == packed and not (run / "requests.json").exists()
     episode = run / "episodes" / f"2q1c-{SEED}-0"
     assert sorted(p.name for p in run.iterdir()) == ["episodes", "episodes.jsonl", "meta.json", "requests.jsonl.gz"]
     assert sorted(p.name for p in episode.iterdir()) == ["measurements", "replies.jsonl.gz", "requests.jsonl.gz", "run.json",

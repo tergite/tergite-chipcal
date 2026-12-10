@@ -435,7 +435,9 @@ board of their own in [LEADERBOARD.md](../LEADERBOARD.md): the chips and the sco
 task is not, so the two are not ranked together.
 
 The file grows with the sweeps. A scripted episode of 75 turns and 149 requests is 41 MB of JSON, 3.3 MB
-compressed, and its largest turn is 5.9 MB.
+compressed, and its largest turn is 5.9 MB. So the log of an entry with more than a few chips is not kept in the
+repository: it is published with the run in the dataset of runs, and the entry holds `requests.json`, the log's
+address, size and SHA-256. `verify` uses no file whose hash differs.
 
 ## Step time
 
