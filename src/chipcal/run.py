@@ -3,8 +3,8 @@
     python -m chipcal.run --tier 2q1c --seed 3000000 --out runs/demo \\
         --base-url http://127.0.0.1:8000/v1 --model Qwen/Qwen3.8-27B
 
-``--interface schedule`` runs the code interface instead: the model writes Quantify code, which runs in a sandbox
-(see ``chipcal.schedule``). The default is the JSON interface, unchanged.
+``--interface schedule`` runs the code interface instead: the model writes qblox-scheduler code, which runs in a
+sandbox (see ``chipcal.schedule``). The default is the JSON interface, unchanged.
 """
 from __future__ import annotations
 
@@ -187,10 +187,14 @@ def main():
     parser.add_argument('--request-timeout', type=float, default=1800)
     parser.add_argument('--text-only', action='store_true', help='no plot images (text analysis instead)')
     parser.add_argument('--interface', choices=('json', 'schedule'), default='json',
-                        help='json: node actions (default); schedule: Quantify code run in a sandbox (tier 2q1c)')
+                        help='json: node actions (default); schedule: qblox-scheduler code run in a sandbox (tier 2q1c)')
     parser.add_argument('--sandbox', choices=('bubblewrap', 'docker'), help='schedule interface: the sandbox to use '
                         '(default: the first that works here)')
     parser.add_argument('--code-tokens', type=int, default=4096, help='schedule interface: tokens of a reply after its thinking')
+    parser.add_argument('--guidance', choices=('full', 'none'), default='full',
+                        help='schedule interface: full (default) gives the model reference material in the sandbox '
+                             '(scheduler documentation, the public source of a calibration suite, examples) and the '
+                             'guidance sections of the prompt; none is the bare interface')
     args = parser.parse_args()
     if args.temperature < 0 or not 0 < args.top_p <= 1 or args.request_timeout <= 0 or args.thinking_tokens < 1:
         parser.error('invalid sampling or timeout settings')
@@ -200,7 +204,7 @@ def main():
         client = code_client(args.model, args.base_url, api_key=args.api_key, thinking_tokens=args.thinking_tokens,
                              code_tokens=args.code_tokens, top_p=args.top_p, timeout=args.request_timeout)
         run_schedule(args.tier, args.seed, args.out, client=client, temperature=args.temperature, max_turns=args.max_turns,
-                     sandbox=sandboxmod.provider(args.sandbox))
+                     sandbox=sandboxmod.provider(args.sandbox), guidance=args.guidance)
         return
     client = openai_client(args.model, args.base_url, api_key=args.api_key, thinking_tokens=args.thinking_tokens,
                            top_p=args.top_p, timeout=args.request_timeout)

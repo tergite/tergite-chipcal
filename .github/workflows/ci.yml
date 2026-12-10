@@ -41,11 +41,13 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -e ".[test]"
-      - run: docker build -t chipcal-client:1 src/chipcal/schedule/client
+      # The build also downloads the code track's reference material from its pinned public sources.
+      - run: docker build -t chipcal-client:2 src/chipcal/schedule/client
       - run: CHIPCAL_SANDBOX=docker python -m chipcal.schedule.sandbox check
       - run: >
           CHIPCAL_SANDBOX=docker OMP_NUM_THREADS=1 pytest -q -m "not slow" -rs
           tests/test_schedule_sandbox.py tests/test_schedule_client.py tests/test_schedule_run.py
+          tests/test_schedule_guidance.py
 
   secrets:
     runs-on: ubuntu-latest

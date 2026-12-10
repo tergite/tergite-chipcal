@@ -534,11 +534,11 @@ def test_garbage_lines_are_refused_with_a_message():
 
 
 def test_the_trusted_package_imports_no_instrument_stack():
-    """The environment's side never imports Quantify, QCoDeS or Qblox code: it only reads JSON. The client
+    """The environment's side never imports qblox-scheduler, QCoDeS or Qblox code: it only reads JSON. The client
     directory is the one place that does, and it is not a package of the environment."""
     import ast
     source = Path(ev.__file__).parents[1]
-    banned = ("quantify_scheduler", "quantify_core", "qblox_instruments", "qcodes")
+    banned = ("qblox_scheduler", "qblox_applications", "quantify_scheduler", "quantify_core", "qblox_instruments", "qcodes")
     modules = []
     for path in source.rglob("*.py"):
         parts = path.relative_to(source).parts

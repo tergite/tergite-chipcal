@@ -72,6 +72,11 @@ cannot ask the verifier to execute anything. The same rules apply: only what the
 frozen chips, the standard settings (the tier's reply cap, the standard sandbox limits). The board lists such an
 entry with "code interface" in its track column; it is ranked with the others, on the same score.
 
+The code interface has two levels of guidance (`--guidance` of `scripts/evaluate.py`): `full`, the default, gives the
+model reference material in its sandbox (the scheduler's documentation, the public source of a calibration suite,
+worked examples) and the guidance sections of the prompt; `none` is the bare interface. An entry is run at one
+level; `new` takes it from the episodes and writes it to `meta.json`.
+
 ## For maintainers: publishing a model entry
 
 Every model entry on the board has its full run on Hugging Face in

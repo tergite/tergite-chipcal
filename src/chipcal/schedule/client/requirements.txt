@@ -1,11 +1,14 @@
-# The instrument stack of the schedule protocol's client, pinned like tergite-autocalibration 2026.06.2.
+# The instrument stack of the schedule protocol's client: qblox-scheduler 1.x, the successor of quantify-scheduler.
 # These packages are installed in the sandbox only. The environment (chipcal) never imports them.
-quantify-scheduler==0.21.2
-qblox-instruments==0.14.2
-quantify-core==0.7.8
-qcodes==0.49.0
-networkx==3.4.2
-pydantic==2.9.2
-numpy>=2
-scipy
-xarray
+# qblox-instruments is held at 1.1.1: the Q1ASM assembler of later releases needs glibc 2.38, which Rocky 9 and
+# Ubuntu 22.04 do not have.
+qblox-scheduler==1.1.1
+qblox-instruments==1.1.1
+qcodes==0.63.0
+networkx==3.7
+pydantic==2.14.4
+numpy==2.5.5
+scipy==1.18.1
+xarray==2026.12.0
+pandas==3.1.2
+matplotlib==3.11.2

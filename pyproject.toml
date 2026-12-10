@@ -29,16 +29,21 @@ Dataset = "https://huggingface.co/datasets/tergite/tergite-chipcal"
 [project.optional-dependencies]
 llm = ["openai>=1.0"]
 test = ["pytest>=8"]
-# The instrument stack of the schedule protocol's client, pinned like tergite-autocalibration. It is installed in the
-# sandbox's own environment, without chipcal (python -m chipcal.schedule.sandbox setup); chipcal never imports it.
-client = ["quantify-scheduler==0.21.2", "qblox-instruments==0.14.2", "quantify-core==0.7.8", "qcodes==0.49.0",
-          "networkx==3.4.2", "pydantic==2.9.2"]
+# The released part of the schedule protocol's client stack (qblox-scheduler 1.x). The sandbox's own environment
+# holds it without chipcal, and with qblox-applications from one pinned commit, which has no release:
+# python -m chipcal.schedule.sandbox setup. chipcal never imports any of it.
+client = ["qblox-scheduler==1.1.1", "qblox-instruments==1.1.1", "qcodes==0.63.0", "networkx==3.7",
+          "pydantic==2.14.4", "numpy==2.5.5", "scipy==1.18.1", "xarray==2026.12.0", "pandas==3.1.2",
+          "matplotlib==3.11.2"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-chipcal = ["benchmark/*.json", "schedule/client/*"]
+chipcal = ["benchmark/*.json", "schedule/client/*", "schedule/client/.dockerignore",
+           # This project's own part of the code track's reference material; the rest is fetched, never packaged.
+           "schedule/client/reference/*.md", "schedule/client/reference/examples/*.py",
+           "schedule/client/reference/notes/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

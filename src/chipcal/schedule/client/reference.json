@@ -1,0 +1,328 @@
+{
+ "about": "Pinned public sources of the reference material an agent may read in the code track's sandbox. Nothing of them is kept in this repository: fetch_reference.py downloads each by URL and checks its size and SHA-256.",
+ "sources": {
+  "qblox-scheduler": {
+   "version": "1.1.1",
+   "license": "BSD-3-Clause",
+   "what": "reference documentation, changelog and migration helper of the pinned qblox-scheduler, from its release tag",
+   "archive": {
+    "url": "https://gitlab.com/qblox/packages/software/qblox-scheduler/-/archive/v1.1.1/qblox-scheduler-v1.1.1.tar.gz",
+    "bytes": 7243180,
+    "sha256": "e150a6715bef617e244b231bcfeccdf921de887b8f1a51abe7b56836a7a71780"
+   },
+   "strip": "qblox-scheduler-v1.1.1/",
+   "keep": [
+    "docs/source/*.md",
+    "CHANGELOG.md",
+    "README.md",
+    "RELEASE_NOTES.md",
+    "AUTHORS.md",
+    "LICENSES/*.txt",
+    "migration_helper/*.py"
+   ],
+   "tree_sha256": "72cf873df040ceffef4116c9a9f33d79110ec2c09f71277c54e7ba01e899b513"
+  },
+  "tergite-autocalibration": {
+   "version": "2026.6.2",
+   "license": "Apache-2.0",
+   "what": "Python source of the public release (the PyPI source distribution) and its documentation (the release tag on GitHub); configuration templates and example data are not kept",
+   "archive": {
+    "url": "https://files.pythonhosted.org/packages/e1/73/ff7e76e2479987f6a1e2a000f0f20b2b39b06b336fa3a23150cbe2290e68/tergite_autocalibration-2026.6.2.tar.gz",
+    "bytes": 11984062,
+    "sha256": "1abe9296277e5e0477cce5a3c3dfb9772e057bfcd15a73623dd1d35e2f873f63"
+   },
+   "strip": "tergite_autocalibration-2026.6.2/",
+   "keep": [
+    "tergite_autocalibration/*.py",
+    "README.md",
+    "CHANGELOG.md",
+    "CREDITS.md",
+    "LICENSE.txt",
+    "pyproject.toml"
+   ],
+   "files": {
+    "commit": "937709a0be0a661670823d67c308382e98106eb9",
+    "tag": "v2026.06.2",
+    "base": "https://raw.githubusercontent.com/tergite/tergite-autocalibration/937709a0be0a661670823d67c308382e98106eb9/",
+    "list": [
+     {
+      "path": "docs/developer-guide/debugging.md",
+      "bytes": 6157,
+      "sha256": "55331538a4b2f7bfba51a492c5bd0a8f2dd1f65247d3bad84d53019cbe86d8cd"
+     },
+     {
+      "path": "docs/developer-guide/developer_guide.md",
+      "bytes": 5806,
+      "sha256": "99ca3d1acdbdecd11a8200efc910739326f2fc706a749881387836c26afdd71b"
+     },
+     {
+      "path": "docs/developer-guide/logging.md",
+      "bytes": 5797,
+      "sha256": "08bcfd6194ea611c142057845e93075244892af8873f665a8456aac88954aac0"
+     },
+     {
+      "path": "docs/developer-guide/new_node_creation.md",
+      "bytes": 15657,
+      "sha256": "2900fd310d325bb9cea0542ba5841d2d93c4fa591d32086c2b28a7d74c2c1c18"
+     },
+     {
+      "path": "docs/developer-guide/node_classes.md",
+      "bytes": 4843,
+      "sha256": "da38aa72376caf23b713072a85e7d587cc642bf426eed7cd5bd6297b840c5481"
+     },
+     {
+      "path": "docs/developer-guide/reanalysis.md",
+      "bytes": 2906,
+      "sha256": "d0ca63d02d1502794b42d41a6bd2b717163443b81ada2f66644b78fc9bd0256a"
+     },
+     {
+      "path": "docs/developer-guide/unit_tests.md",
+      "bytes": 19411,
+      "sha256": "5e9d0703ee9897aa1d5dc43396c2869c71974e0c59003505c0fe17fe3d192367"
+     },
+     {
+      "path": "docs/developer-guide/writing_documentation.md",
+      "bytes": 10167,
+      "sha256": "ac281547d6a4c271c7e3c493a7d05a55a5079252b8bba760127a819f5b437d9a"
+     },
+     {
+      "path": "docs/index.md",
+      "bytes": 2165,
+      "sha256": "ed081b256df0dbaaf3f96395d4c6c1ae1e47a9d9b967769a7451e045a8eb2a9a"
+     },
+     {
+      "path": "docs/node-library/available_nodes.md",
+      "bytes": 4212,
+      "sha256": "18b81f59b1476ed082437319271020e91de492dce54369c915c67ca7fbee8e76"
+     },
+     {
+      "path": "docs/node-library/nodes/cz_calibration.md",
+      "bytes": 4755,
+      "sha256": "2db52c952d18fc0b66f2878246555402286b4d9118ce2951e9f9f1e490f9aacd"
+     },
+     {
+      "path": "docs/node-library/nodes/cz_chevron.md",
+      "bytes": 1167,
+      "sha256": "24f67dc7771ab168b819e6fb286f7b898990352a8d40311144b43c05d1384e94"
+     },
+     {
+      "path": "docs/node-library/nodes/cz_local_phases.md",
+      "bytes": 4573,
+      "sha256": "eaceafc2cc484264edfc6dee56f4e6cfb4e8134e2bf5bdaf10022c8cefbabb5e"
+     },
+     {
+      "path": "docs/node-library/nodes/cz_parametrization.md",
+      "bytes": 1353,
+      "sha256": "a0645ca3e02c3a957b971fe9585e656599bb2a94a54c9c4de1cc80a770fb2fc5"
+     },
+     {
+      "path": "docs/node-library/nodes/cz_rb_node.md",
+      "bytes": 5071,
+      "sha256": "33b01e6eb1744b709aafd5fa61050fe8fa19af1de17dae2b497fae58b08052ab"
+     },
+     {
+      "path": "docs/node-library/nodes/punchout_node.md",
+      "bytes": 5352,
+      "sha256": "bfae2bee91d0117a6a53ca58ec5cc78c6b652a3b90a48d2638a9759ae47207bb"
+     },
+     {
+      "path": "docs/node-library/nodes/qubit_spectroscopy_node.md",
+      "bytes": 2781,
+      "sha256": "681040bf4e751d2fdb9bdceaca80901112382bdf9e2989c875ceba25111b73ef"
+     },
+     {
+      "path": "docs/node-library/nodes/qubit_spectroscopy_vs_current_node.md",
+      "bytes": 3610,
+      "sha256": "c58ac37898574fbef12541e880a88e6dd3906a9753e051f023c776e74e904687"
+     },
+     {
+      "path": "docs/node-library/nodes/rabi_oscillations_node.md",
+      "bytes": 3063,
+      "sha256": "ea498bb1a94e9951f267d362acc137453ce34d2a2caa78f3587eff699c1b9b70"
+     },
+     {
+      "path": "docs/node-library/nodes/randomized_benchmarking_node.md",
+      "bytes": 5819,
+      "sha256": "89a09ace169b84b4db9d649dba980971f70f0702ef6540134342daec2fdfa26f"
+     },
+     {
+      "path": "docs/node-library/nodes/resonator_spectroscopy_node.md",
+      "bytes": 2118,
+      "sha256": "f03f2d8774fe5252f37f9402cb33a0ce72f179e0e963aae4ca2e70cb49cfbb0f"
+     },
+     {
+      "path": "docs/node-library/nodes/resonator_spectroscopy_vs_current_node.md",
+      "bytes": 2856,
+      "sha256": "9bbea9052f79cf676236254fa40f22f5c93e11bdd6b57103159bfac6225dea09"
+     },
+     {
+      "path": "docs/node-library/nodes/static_zz_coupling.md",
+      "bytes": 812,
+      "sha256": "e2f5fd1ed48f059738980bb49fdba04a9eb67489cbe346489d3ecb1f7e28497d"
+     },
+     {
+      "path": "docs/node-library/redis_variable_names.md",
+      "bytes": 1879,
+      "sha256": "50f007b686447c768bac8a263ae10220a6d59e71b2bfc2a2cd9834b1276618dc"
+     },
+     {
+      "path": "docs/node-library/tables-qoi-names/characterization/table_process_tomography.md",
+      "bytes": 70,
+      "sha256": "4363f1113a11df7d0ea5736dddf5af9c8f4f29d528af2689f46a6dbc3c40aac3"
+     },
+     {
+      "path": "docs/node-library/tables-qoi-names/characterization/table_purity_benchmarking.md",
+      "bytes": 53,
+      "sha256": "222bc817c7133faffd24ad0744b0351d0a014108b3049e6abf18145fcf39718f"
+     },
+     {
+      "path": "docs/node-library/tables-qoi-names/characterization/table_randomized_benchmarking.md",
+      "bytes": 107,
+      "sha256": "6d7d75dee1abf5f5487899ae964ba1ed10e5d63f5d2bf599247b1956be25ca93"
+     },
+     {
+      "path": "docs/node-library/tables-qoi-names/characterization/table_t1.md",
+      "bytes": 45,
+      "sha256": "b48b6e558e4ece8d8e751ee6503600b2987068cd246bd42e97b93bccc928b354"
+     },
+     {
+      "path": "docs/node-library/tables-qoi-names/characterization/table_t2.md",
+      "bytes": 45,
+      "sha256": "d388dca4c9c77743e3de2e42c81143a8ed40fc8dd9eac3ad22e4a454c8406ab2"
+     },
+     {
+      "path": "docs/node-library/tables-qoi-names/couplers/table_coupler_spectroscopy.md",
+      "bytes": 92,
+      "sha256": "57c6624f5298f7a6cd5aed30e4e812c4d82b5d88e283751a797a0b7cf617cc55"
+     },
+     {
+      "path": "docs/node-library/tables-qoi-names/couplers/table_cz_calibration.md",
+      "bytes": 153,
+      "sha256": "5abf97854dbb5993034efc3512a42d8e4eb95a0628f8c9dbd2904106d8a7a977"
+     },
+     {
+      "path": "docs/node-library/tables-qoi-names/couplers/table_cz_chevron.md",
+      "bytes": 80,
+      "sha256": "0386a3e923ec53218a9c977ce784f62a03b8207ad48e4e5945ed52e385e19311"
+     },
+     {
+      "path": "docs/node-library/tables-qoi-names/couplers/table_cz_parametrization.md",
+      "bytes": 108,
+      "sha256": "b924c3ae3f0e1e909c451762865b961acfaebdc849733eb724121c8abe6f979c"
+     },
+     {
+      "path": "docs/node-library/tables-qoi-names/couplers/table_reset_chevron.md",
+      "bytes": 80,
+      "sha256": "63cfa31ab1821115b3416fcb42423cb33ad66bbb1ea0d8c82910a21221cc2d5c"
+     },
+     {
+      "path": "docs/node-library/tables-qoi-names/couplers/table_tqg_randomized_benchmarking.md",
+      "bytes": 82,
+      "sha256": "75995a05c7579b51b7bbdd686a0ad0e0911a419d21a6dd15524bf0e7b462a0fd"
+     },
+     {
+      "path": "docs/node-library/tables-qoi-names/qubit_control/table_motzoi_parameter_01.md",
+      "bytes": 47,
+      "sha256": "91c6535dd623d5a1208b7da6e2979b74ea23bb3c0ef5893edbaf19fee3efb0b9"
+     },
+     {
+      "path": "docs/node-library/tables-qoi-names/qubit_control/table_motzoi_parameter_12.md",
+      "bytes": 51,
+      "sha256": "82dcee889f24afca8b25021c1e89b081fdc9e484085b428c18c1d3d5044bbedd"
+     },
+     {
+      "path": "docs/node-library/tables-qoi-names/qubit_control/table_qubit_01_spectroscopy.md",
+      "bytes": 85,
+      "sha256": "d0e814820256aead665324c62ff0d2b073c3a4ebb88d1c9abc39fa3ea37f9348"
+     },
+     {
+      "path": "docs/node-library/tables-qoi-names/qubit_control/table_qubit_12_spectroscopy.md",
+      "bytes": 89,
+      "sha256": "ca2225b1833157a2afeece9c62fff96ae0030b9284cbe5d47149d96c6d320116"
+     },
+     {
+      "path": "docs/node-library/tables-qoi-names/qubit_control/table_rabi_oscillations_01.md",
+      "bytes": 48,
+      "sha256": "6e4808afbc993d20730971f629434063926e13b46f6a64874ac41d0f663c19ee"
+     },
+     {
+      "path": "docs/node-library/tables-qoi-names/qubit_control/table_rabi_oscillations_12.md",
+      "bytes": 51,
+      "sha256": "045936a371ef3f8b76780a6cb433abb1cf35320b6887097eb6d4f7461dcfa6b5"
+     },
+     {
+      "path": "docs/node-library/tables-qoi-names/qubit_control/table_ramsey.md",
+      "bytes": 54,
+      "sha256": "43001f4a3b40d8e79d418f8c182ec5374186841739decd7400e7e732faebd24e"
+     },
+     {
+      "path": "docs/node-library/tables-qoi-names/qubit_control/table_ramsey_12.md",
+      "bytes": 56,
+      "sha256": "6462f27e63cd6a7a9218b3dd82176065e2d26aea61de9f526f4042c10b9c2bb9"
+     },
+     {
+      "path": "docs/node-library/tables-qoi-names/readout/table_2_states_opt.md",
+      "bytes": 198,
+      "sha256": "b7f18926ea1692662a19343ce9a15acee8ae35aaacfddf0525e81a938d698f9a"
+     },
+     {
+      "path": "docs/node-library/tables-qoi-names/readout/table_3_states_opt.md",
+      "bytes": 213,
+      "sha256": "a06eaf89c844cc4c6cb5e4cac3fc20126da120688a007d02a45729796693bd8c"
+     },
+     {
+      "path": "docs/node-library/tables-qoi-names/readout/table_punchout.md",
+      "bytes": 56,
+      "sha256": "fb8c306bb2f69571485f95a02e963120b9c41a789a6dabcac3c6f8694223d708"
+     },
+     {
+      "path": "docs/node-library/tables-qoi-names/readout/table_resonator_spectroscopy.md",
+      "bytes": 134,
+      "sha256": "05e4ce1d4e19f7090722349c3bde822e5f2878964c6e64b05e4aba0fa42796f6"
+     },
+     {
+      "path": "docs/node-library/tables-qoi-names/readout/table_resonator_spectroscopy_1.md",
+      "bytes": 112,
+      "sha256": "9eaeb8756a66b1eac6ff99c08883002ebaa570838319f81f6d0f236374f38d8b"
+     },
+     {
+      "path": "docs/node-library/tables-qoi-names/readout/table_resonator_spectroscopy_2.md",
+      "bytes": 69,
+      "sha256": "73205a93d13791246368718031441fc3ebee6dd58f39a3669f677b10ba91b23c"
+     },
+     {
+      "path": "docs/troubleshooting.md",
+      "bytes": 2642,
+      "sha256": "dc16b9d79c4fcdc13da675cd00b263b1a24da89af374c16e08600bc2fdd7c1eb"
+     },
+     {
+      "path": "docs/user-guide/configuration_files.md",
+      "bytes": 12082,
+      "sha256": "cce373126504d4b671928eddee07d4e52a19f223c24d2d697c848a10562989d1"
+     },
+     {
+      "path": "docs/user-guide/data-browser.md",
+      "bytes": 844,
+      "sha256": "1a2765e5903f4bf9ba4970504ab35e310327e1a8a6272d6822ca5f8a5ab91d9a"
+     },
+     {
+      "path": "docs/user-guide/getting_started.md",
+      "bytes": 2710,
+      "sha256": "1215cf66a1d4f593f9d625dd7059062893460e3b4c5734c14141253573c468aa"
+     },
+     {
+      "path": "docs/user-guide/mixer-calibration.md",
+      "bytes": 1933,
+      "sha256": "8fe435a6a9b4af890c9f7bee4680fb34d8ec22e876370d14dc5fdbfce3a33a5b"
+     },
+     {
+      "path": "docs/user-guide/operation.md",
+      "bytes": 6917,
+      "sha256": "18b1dd1035b3696f2dbde2641d1f4ce18f3a396cc292cde6ef208fe8261374da"
+     }
+    ]
+   },
+   "tree_sha256": "f47c6c2c45fc52d7de9140fb5c010ff5c68914710a6c21942972f8186156491a"
+  }
+ }
+}

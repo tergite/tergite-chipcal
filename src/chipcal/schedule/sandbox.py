@@ -1,10 +1,15 @@
 """The sandbox: the process the agent's code runs in, seen from the trusted side.
 
-The agent's Python, quantify-scheduler, QCoDeS and the dummy Cluster run in an interpreter that shares nothing
+The agent's Python, qblox-scheduler, QCoDeS and the dummy Cluster run in an interpreter that shares nothing
 with this process but two pipes. The boundary is the operating system's: a bubblewrap sandbox (new user, pid,
 network, ipc and uts namespaces, a file tree that holds the client's Python environment read-only and an empty
 scratch directory) or a docker container (no network, read-only image). Nothing here filters, parses or
 restricts the code itself.
+
+With ``guidance="full"`` the tree also holds reference material, read-only at /opt/reference: documentation of the
+instrument software and the public source of a calibration suite, fetched from pinned public sources when the
+client environment is set up (``client/reference.json``, ``client/fetch_reference.py``). It is reading material
+about the software and the method, never about the chip. With ``guidance="none"`` the folder is not there.
 
 What crosses the pipes is one JSON object per line:
 
@@ -24,8 +29,11 @@ a new, empty one started in its place. ``close`` destroys it on every exit path.
 """
 from __future__ import annotations
 
+import functools
 import glob
 import hashlib
+import importlib.util
+import json
 import os
 import re
 import select
@@ -45,9 +53,11 @@ CLIENT_HOME = "/opt/chiplab"                      # where the client file sits i
 PYTHON_HOME = "/opt/python"                       # the Python installation, inside a bubblewrap sandbox
 VENV_HOME = "/opt/venv"                           # the client's packages, inside a bubblewrap sandbox
 WORK_DIR = "/lab"                                 # the sandbox's scratch directory
+REFERENCE_HOME = "/opt/reference"                 # the reference material, inside a sandbox that is given it
+GUIDANCE = ("full", "none")                       # with the reference material, or without it
 BOOT = ("-B", "-s", "-c", "import chiplab; chiplab.main()")
 DEFAULT_PYTHON = Path.home() / ".cache" / "chipcal-client" / "venv" / "bin" / "python"
-DOCKER_IMAGE = "chipcal-client:1"
+DOCKER_IMAGE = "chipcal-client:2"
 STATUSES = ("ok", "error", "timeout", "crashed", "lost")
 
 RESTARTED = ("The Python interpreter was restarted: variables, imports and files from earlier code are gone. "
@@ -56,10 +66,15 @@ NO_OUTPUT = "(the code printed nothing)"
 
 
 def pins() -> dict:
-    """The pinned versions of the client's instrument stack, from the client's requirements file."""
+    """The pinned versions of the client's instrument stack, from the client's requirements files. A package
+    taken from one commit of its repository is listed with that commit."""
     found = {}
     for line in (CLIENT_DIR / "requirements.txt").read_text().splitlines():
         match = re.fullmatch(r"\s*([A-Za-z0-9_.-]+)==([A-Za-z0-9_.-]+)\s*", line)
+        if match:
+            found[match.group(1).lower()] = match.group(2)
+    for line in (CLIENT_DIR / "requirements-nodeps.txt").read_text().splitlines():
+        match = re.match(r"\s*([A-Za-z0-9_.-]+)\s*@\s*\S*?/archive/([0-9a-f]{40})/", line)
         if match:
             found[match.group(1).lower()] = match.group(2)
     return found
@@ -67,6 +82,42 @@ def pins() -> dict:
 
 class SandboxUnavailable(RuntimeError):
     """No sandbox can be started on this machine as configured. The message says what is missing."""
+
+
+@functools.lru_cache(maxsize=None)
+def _fetcher():
+    """``client/fetch_reference.py`` as a module. It is this project's own file and needs the standard library
+    only; it sits in the client directory because the image build needs it there."""
+    spec = importlib.util.spec_from_file_location("chipcal_fetch_reference", CLIENT_DIR / "fetch_reference.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def reference_pins() -> dict:
+    """What the reference material is made of: every pinned source with its version and the hash of the files
+    kept from it, and one hash over this project's own files in it."""
+    fetch = _fetcher()
+    wanted = fetch.expected(json.loads(fetch.PINS.read_text()))
+    own = hashlib.sha256("".join(f"{name}\0{digest}\n" for name, digest in sorted(wanted["own"].items())).encode())
+    return {**wanted["sources"], "chipcal": {"files": len(wanted["own"]), "tree_sha256": own.hexdigest()}}
+
+
+def _current(manifest) -> bool:
+    """Whether a reference folder with this manifest is the one this package describes."""
+    fetch = _fetcher()
+    wanted = fetch.expected(json.loads(fetch.PINS.read_text()))
+    if type(manifest) is not dict or manifest.get("own") != wanted["own"]:
+        return False
+    held = manifest.get("sources")
+    return type(held) is dict and {name: {"version": entry.get("version"), "tree_sha256": entry.get("tree_sha256")}
+                                   for name, entry in held.items() if type(entry) is dict} == wanted["sources"]
+
+
+def _guidance(level: str) -> str:
+    if level not in GUIDANCE:
+        raise ValueError(f"guidance is one of {list(GUIDANCE)}, not {level!r}")
+    return level
 
 
 @dataclass(frozen=True)
@@ -126,7 +177,8 @@ class Bubblewrap:
     The tree holds, read-only and at fixed paths, the Python installation the client's virtual environment was
     made from (/opt/python), that environment's packages (/opt/venv), the system's shared libraries and the
     client file; and an empty scratch directory. No home directory, no repository, no network device but an
-    unconfigured loopback, and no /proc: a mount table would name the host directories those trees come from."""
+    unconfigured loopback, and no /proc: a mount table would name the host directories those trees come from.
+    With guidance the reference material that ``setup`` put next to the packages is at /opt/reference."""
     name = "bubblewrap"
     counts_cpu = True
 
@@ -136,6 +188,7 @@ class Bubblewrap:
             raise SandboxUnavailable("bubblewrap (bwrap) is not installed")
         self.python = client_python(python)
         self.venv = self.python.parent.parent
+        self.reference = self.venv / "reference"
         if not (self.venv / "pyvenv.cfg").exists():
             raise SandboxUnavailable(f"{self.python} is not the interpreter of a virtual environment")
         self.interpreter = self.python.resolve()
@@ -161,6 +214,18 @@ class Bubblewrap:
             reason = done.stderr.decode(errors="replace").strip().splitlines()[-1:] or ["no message"]
             raise SandboxUnavailable(f"the client does not start under bubblewrap: {reason[0][:300]}")
 
+    def material(self, guidance: str) -> None:
+        """Raise ``SandboxUnavailable`` when the reference material this level of guidance needs is not there."""
+        if _guidance(guidance) == "none":
+            return
+        try:
+            manifest = json.loads((self.reference / "MANIFEST.json").read_text())
+        except (OSError, ValueError):
+            manifest = None
+        if not _current(manifest):
+            raise SandboxUnavailable(f"the reference material at {self.reference} is missing or not this version's: "
+                                     f"python -m chipcal.schedule.sandbox reference --target {self.venv}")
+
     def environment(self) -> dict:
         return {"PATH": f"{VENV_HOME}/bin", "HOME": WORK_DIR, "TMPDIR": "/tmp", "LANG": "C.UTF-8",
                 "TZ": "UTC", "PYTHONPATH": CLIENT_HOME, "PYTHONHASHSEED": "0", "PYTHONDONTWRITEBYTECODE": "1",
@@ -168,9 +233,11 @@ class Bubblewrap:
                 "NUMEXPR_NUM_THREADS": "1", "MPLBACKEND": "Agg", "MPLCONFIGDIR": "/tmp/matplotlib",
                 "QT_QPA_PLATFORM": "offscreen"}
 
-    def command(self, limits: Limits, program=BOOT) -> list[str]:
+    def command(self, limits: Limits, program=BOOT, guidance: str = "none") -> list[str]:
         argv = [self.bwrap, "--unshare-all", "--die-with-parent", "--new-session", "--clearenv", "--hostname", "lab",
                 "--dev", "/dev", "--tmpfs", "/tmp", "--dir", WORK_DIR, "--dir", CLIENT_HOME]
+        if _guidance(guidance) == "full":
+            argv += ["--ro-bind", str(self.reference), REFERENCE_HOME]
         for directory in ("/usr/lib", "/usr/lib64", "/usr/lib32"):
             if os.path.isdir(directory):
                 argv += ["--ro-bind", directory, directory]
@@ -211,7 +278,8 @@ class Docker:
 
     Build the image from ``chipcal/schedule/client/Dockerfile``, and again whenever the client file changes: an
     image with another client file is refused. One execution is bounded by wall time only: the container's CPU
-    time is not read."""
+    time is not read. The image holds the reference material at /opt/reference; without guidance an empty
+    read-only file system is mounted over it."""
     name = "docker"
     counts_cpu = False
 
@@ -228,17 +296,22 @@ class Docker:
     def check(self) -> None:
         """Start a container once; raises ``SandboxUnavailable`` when the client does not start in it or the
         image's client file is not this package's."""
-        inside = f"{CLIENT_HOME}/{CLIENT_FILE.name}"
+        inside, listed = f"{CLIENT_HOME}/{CLIENT_FILE.name}", f"{REFERENCE_HOME}/MANIFEST.json"
         digest = ("import hashlib, os\n"
                   f"print(hashlib.sha256(open({inside!r}, 'rb').read()).hexdigest() if os.path.exists({inside!r}) else 'none')\n"
+                  f"print(open({listed!r}).read().replace(chr(10), ' ') if os.path.exists({listed!r}) else 'null')\n"
                   "import chiplab")
-        argv = self.command(Limits(), program=("-B", "-s", "-c", digest))
+        argv = self.command(Limits(), program=("-B", "-s", "-c", digest), guidance="full")
         argv.remove("-i")
         try:
             done = subprocess.run(argv, capture_output=True, timeout=600)
         except (OSError, subprocess.TimeoutExpired) as problem:
             raise SandboxUnavailable(f"docker could not be run: {problem}") from problem
-        held = done.stdout.decode(errors="replace").strip()
+        held, _, manifest = done.stdout.decode(errors="replace").strip().partition("\n")
+        try:
+            self.manifest = ev.loads(manifest.encode(), limit=1 << 20) if manifest else None
+        except ev.Rejected:
+            self.manifest = None
         if held and held != hashlib.sha256(CLIENT_FILE.read_bytes()).hexdigest():
             raise SandboxUnavailable(f"the docker image {self.image} holds "
                                      + ("no client file" if held == "none" else "another version of the client file")
@@ -247,9 +320,16 @@ class Docker:
             reason = done.stderr.decode(errors="replace").strip().splitlines()[-1:] or ["no message"]
             raise SandboxUnavailable(f"the client does not start in the docker image {self.image}: {reason[0][:300]}")
 
-    def command(self, limits: Limits, program=BOOT) -> list[str]:
+    def material(self, guidance: str) -> None:
+        """Raise ``SandboxUnavailable`` when the image does not hold the reference material this guidance needs."""
+        if _guidance(guidance) == "full" and not _current(self.manifest):
+            raise SandboxUnavailable(f"the docker image {self.image} holds no reference material, or another "
+                                     f"version's; build it again: docker build -t {self.image} {CLIENT_DIR}")
+
+    def command(self, limits: Limits, program=BOOT, guidance: str = "none") -> list[str]:
         # A name of our own, so the container can be killed; it never reaches the agent or a log.
         name = "chipcal-" + os.urandom(8).hex()
+        hidden = [] if _guidance(guidance) == "full" else ["--tmpfs", f"{REFERENCE_HOME}:ro,size=1m,mode=0555"]
         megabytes = max(limits.memory_bytes >> 20, 256)
         # Two memory limits: the container's, which kills, and each process's data size, which makes an
         # allocation fail first, so that code asking for too much gets a MemoryError and keeps its interpreter
@@ -259,7 +339,7 @@ class Docker:
                 "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "256",
                 "--cpus", "1", "--memory", f"{megabytes}m", "--memory-swap", f"{megabytes}m",
                 "--ulimit", f"data={data}:{data}", "--ulimit", "core=0:0", "--user", "65534:65534",
-                "--tmpfs", f"{WORK_DIR}:rw,size=256m,mode=1777", "--tmpfs", "/tmp:rw,size=64m,mode=1777",
+                "--tmpfs", f"{WORK_DIR}:rw,size=256m,mode=1777", "--tmpfs", "/tmp:rw,size=64m,mode=1777", *hidden,
                 "--workdir", WORK_DIR, "--env", f"HOME={WORK_DIR}", "--env", f"PYTHONPATH={CLIENT_HOME}",
                 "--env", "PYTHONHASHSEED=0", "--env", "OMP_NUM_THREADS=1", "--env", "OPENBLAS_NUM_THREADS=1",
                 "--env", "MPLBACKEND=Agg", "--env", "MPLCONFIGDIR=/tmp/matplotlib", "--env", "TZ=UTC",
@@ -338,8 +418,9 @@ _LAUNCH = ("import json, os, resource, sys\n"
            "os.execv(sys.argv[2], sys.argv[2:])\n")
 
 
-def _launch(provider, limits: Limits) -> list[str]:
-    command, rlimits = provider.command(limits), provider.rlimits(limits)
+def _launch(provider, limits: Limits, guidance: str = "none") -> list[str]:
+    command = provider.command(limits) if guidance == "none" else provider.command(limits, guidance=guidance)
+    rlimits = provider.rlimits(limits)
     if not rlimits:
         return command
     return [sys.executable, "-I", "-S", "-c", _LAUNCH, ev.dumps(rlimits), *command]
@@ -348,10 +429,10 @@ def _launch(provider, limits: Limits) -> list[str]:
 class _Interpreter:
     """One interpreter process and its two pipes."""
 
-    def __init__(self, provider, limits: Limits):
+    def __init__(self, provider, limits: Limits, guidance: str = "none"):
         self.provider, self.limits = provider, limits
         self.process = subprocess.Popen(
-            _launch(provider, limits), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            _launch(provider, limits, guidance), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             start_new_session=True, close_fds=True, cwd="/", env={"PATH": os.defpath})
         self._fd = self.process.stdout.fileno()
         os.set_blocking(self._fd, False)
@@ -424,10 +505,13 @@ class _Interpreter:
 
 
 class Sandbox:
-    """The sandbox of one episode."""
+    """The sandbox of one episode. ``guidance`` says whether it holds the reference material ("full") or not
+    ("none"); a provider that has no current copy of the material refuses "full" with ``SandboxUnavailable``."""
 
-    def __init__(self, provider, limits: Limits = Limits()):
-        self.provider, self.limits = provider, limits
+    def __init__(self, provider, limits: Limits = Limits(), guidance: str = "none"):
+        self.provider, self.limits, self.guidance = provider, limits, _guidance(guidance)
+        if self.guidance != "none":
+            provider.material(self.guidance)
         self._interpreter = None
         self._executions = 0
         self.lost = False
@@ -452,7 +536,7 @@ class Sandbox:
         for _ in range(self.limits.starts):
             interpreter = None
             try:
-                interpreter = _Interpreter(self.provider, self.limits)
+                interpreter = _Interpreter(self.provider, self.limits, self.guidance)
                 self.starts += 1
                 interpreter.send({"t": "hello", "state": state})
                 answer, _ = interpreter.receive(self.limits.start_s, None)
@@ -516,17 +600,43 @@ class Sandbox:
 
 
 # ---------------------------------------------------------------------------------------------------------------
-def setup(target=None, python: str = "3.12") -> Path:
-    """Create the client's virtual environment with the pinned packages and return its interpreter."""
+def fetch_reference(target=None) -> Path:
+    """Download the reference material into the client environment at ``target`` and return its folder.
+
+    The sources are pinned by URL and hash in ``client/reference.json``; nothing of them is kept in this
+    repository. The downloads are kept next to the folder, so building it again needs no network."""
     target = Path(target or DEFAULT_PYTHON.parent.parent).expanduser()
-    requirements = CLIENT_DIR / "requirements.txt"
+    fetch = _fetcher()
+    try:
+        fetch.build(target / "reference", json.loads(fetch.PINS.read_text()), target / "reference-downloads")
+    except fetch.FetchError as problem:
+        raise SandboxUnavailable(f"the reference material could not be fetched: {problem}") from problem
+    return target / "reference"
+
+
+def setup(target=None, python: str = "3.12", reference: bool = True) -> Path:
+    """Create the client's virtual environment with the pinned packages and return its interpreter.
+
+    ``requirements.txt`` holds the releases; ``requirements-nodeps.txt`` holds what is installed from one commit's
+    archive, by hash and without its own dependency list. With ``reference`` the reference material is fetched
+    into the environment as well (``fetch_reference``)."""
+    target = Path(target or DEFAULT_PYTHON.parent.parent).expanduser()
+    requirements, alone = CLIENT_DIR / "requirements.txt", CLIENT_DIR / "requirements-nodeps.txt"
+    # An environment made earlier (other pins, after an upgrade) is replaced whole, so that nothing of the old
+    # stack stays importable. A folder that is not a virtual environment is not cleared: the tools refuse it.
+    clear = ["--clear"] if (target / "pyvenv.cfg").is_file() else []
     uv = shutil.which("uv")
     if uv is not None:
-        subprocess.run([uv, "venv", "--python", python, "--python-preference", "only-managed", str(target)], check=True)
-        subprocess.run([uv, "pip", "install", "--python", str(target / "bin" / "python"), "-r", str(requirements)], check=True)
+        interpreter = str(target / "bin" / "python")
+        subprocess.run([uv, "venv", "--python", python, "--python-preference", "only-managed", *clear, str(target)], check=True)
+        subprocess.run([uv, "pip", "install", "--python", interpreter, "-r", str(requirements)], check=True)
+        subprocess.run([uv, "pip", "install", "--python", interpreter, "--no-deps", "-r", str(alone)], check=True)
     else:
-        subprocess.run([sys.executable, "-m", "venv", str(target)], check=True)
+        subprocess.run([sys.executable, "-m", "venv", *clear, str(target)], check=True)
         subprocess.run([str(target / "bin" / "python"), "-m", "pip", "install", "-r", str(requirements)], check=True)
+        subprocess.run([str(target / "bin" / "python"), "-m", "pip", "install", "--no-deps", "-r", str(alone)], check=True)
+    if reference:
+        fetch_reference(target)
     return target / "bin" / "python"
 
 
@@ -534,19 +644,33 @@ def main():
     import argparse
     parser = argparse.ArgumentParser(description="The sandbox of the schedule protocol.")
     commands = parser.add_subparsers(dest="command", required=True)
-    make = commands.add_parser("setup", help="create the client's virtual environment with the pinned packages")
+    make = commands.add_parser("setup", help="create the client's virtual environment with the pinned packages "
+                                             "and fetch the reference material into it")
     make.add_argument("--target", type=Path, default=None, help=f"default {DEFAULT_PYTHON.parent.parent}")
     make.add_argument("--python", default="3.12")
-    commands.add_parser("check", help="say which sandbox would be used here")
+    make.add_argument("--no-reference", action="store_true", help="leave the reference material out (guidance none only)")
+    again = commands.add_parser("reference", help="fetch the reference material into an existing client environment")
+    again.add_argument("--target", type=Path, default=None, help=f"default {DEFAULT_PYTHON.parent.parent}")
+    commands.add_parser("check", help="say which sandbox would be used here, and whether it holds the reference material")
     args = parser.parse_args()
     if args.command == "setup":
-        print(setup(args.target, args.python))
+        print(setup(args.target, args.python, reference=not args.no_reference))
+        return
+    if args.command == "reference":
+        try:
+            print(fetch_reference(args.target))
+        except SandboxUnavailable as problem:
+            raise SystemExit(str(problem))
         return
     try:
         chosen = provider()
     except SandboxUnavailable as problem:
         raise SystemExit(f"no sandbox: {problem}")
-    print(chosen.name)
+    try:
+        chosen.material("full")
+        print(chosen.name, "with the reference material")
+    except SandboxUnavailable as problem:
+        print(chosen.name, f"without the reference material ({problem})")
 
 
 if __name__ == "__main__":

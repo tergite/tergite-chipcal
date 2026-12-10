@@ -60,16 +60,20 @@ def run_one(job: dict) -> dict:
         extra.update(interface="schedule", **{k: score.get(k) for k in SCHEDULE_FIELDS})
     elif policy == "model" and job.get("interface") == "schedule":
         from chipcal.schedule.runner import code_client, run as run_code
-        client = code_client(job["model"], job["base_url"], api_key=job["api_key"], thinking_tokens=job["thinking_tokens"])
+        client = code_client(job["model"], job["base_url"], api_key=job["api_key"], thinking_tokens=job["thinking_tokens"],
+                             code_tokens=job.get("code_tokens", 4096), top_p=job.get("top_p", .8))
         out = Path(job["out"]) / "episodes" / f"{tier}-{seed}-{sample}"
-        transcript = run_code(tier, seed, out, client=client, temperature=job["temperature"])
+        transcript = run_code(tier, seed, out, client=client, temperature=job["temperature"],
+                              guidance=job.get("guidance", "full"))
         score = transcript["score"]
-        extra.update(interface="schedule", parse_failures=sum(t["status"] == "no_code" for t in transcript["turns"]),
+        statuses = [t["status"] for t in transcript["turns"]]
+        extra.update(interface="schedule", guidance=job.get("guidance", "full"), parse_failures=statuses.count("no_code"),
                      **{k: score.get(k) for k in SCHEDULE_FIELDS})
     elif policy == "model":
         import tempfile
         from chipcal.run import openai_client, run
-        client = openai_client(job["model"], job["base_url"], api_key=job["api_key"], thinking_tokens=job["thinking_tokens"])
+        client = openai_client(job["model"], job["base_url"], api_key=job["api_key"], thinking_tokens=job["thinking_tokens"],
+                               top_p=job.get("top_p", .8))
         out = Path(job["out"]) / "episodes" / f"{tier}-{seed}-{sample}"
         transcript = run(tier, seed, out, client=client, visual=not job["text_only"], temperature=job["temperature"],
                          save_measurements=job.get("save_measurements", True), discovery=job.get("discovery", True),
@@ -139,9 +143,14 @@ def main():
     parser.add_argument("--api-key", default="EMPTY")
     parser.add_argument("--thinking-tokens", type=int, default=4096)
     parser.add_argument("--temperature", type=float, default=0.7)
+    parser.add_argument("--top-p", type=float, default=0.8)
+    parser.add_argument("--code-tokens", type=int, default=4096, help="schedule interface: tokens of a reply after its thinking")
     parser.add_argument("--text-only", action="store_true")
     parser.add_argument("--interface", choices=("json", "schedule"), default="json",
-                        help="model runs: json (node actions, default) or schedule (Quantify code in a sandbox, tier 2q1c)")
+                        help="model runs: json (node actions, default) or schedule (qblox-scheduler code in a sandbox, "
+                             "tier 2q1c)")
+    parser.add_argument("--guidance", choices=("full", "none"), default="full",
+                        help="schedule interface: full (default) or none; see chipcal.schedule.prompt")
     parser.add_argument("--no-discovery", action="store_true", help="start from disclosed single-qubit QOIs")
     parser.add_argument("--prompt-addendum", type=Path, help="text file appended to the system prompt (ablations)")
     parser.add_argument("--no-save-measurements", action="store_true",
@@ -161,8 +170,9 @@ def main():
             for sample in range(args.samples):
                 jobs.append(dict(tier=t, seed=seed, chain=chain, sample=sample, policy=args.policy, model=args.model,
                                  base_url=args.base_url, api_key=args.api_key, thinking_tokens=args.thinking_tokens,
-                                 temperature=args.temperature, text_only=args.text_only, out=str(args.out),
-                                 interface=args.interface,
+                                 temperature=args.temperature, top_p=args.top_p, code_tokens=args.code_tokens,
+                                 text_only=args.text_only, out=str(args.out),
+                                 interface=args.interface, guidance=args.guidance,
                                  discovery=not args.no_discovery, save_measurements=not args.no_save_measurements,
                                  prompt_addendum=args.prompt_addendum.read_text() if args.prompt_addendum else None))
     i, k = map(int, args.shard.split("/"))

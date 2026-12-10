@@ -251,8 +251,8 @@ def test_episodes_share_no_sandbox_state(name):
         seen = run(b, two, "import os\nprint(os.path.exists('/lab/note.txt'), os.path.exists('/tmp/note.txt'), 'mark' in dir())")
         assert seen.output.strip() == "False False False"
         # Each interpreter knows its own chip's public state and nothing of the other's.
-        mine = run(a, one, "print(device.get_element('q0').clock_freqs.f01())").output.strip()
-        theirs = run(b, two, "print(device.get_element('q0').clock_freqs.f01())").output.strip()
+        mine = run(a, one, "print(device.get_element('q0').clock_freqs.f01)").output.strip()
+        theirs = run(b, two, "print(device.get_element('q0').clock_freqs.f01)").output.strip()
         assert float(mine) == one.state()["design_frequencies_hz"]["q0"]["f01"] != float(theirs)
         # A restart leaves nothing behind either.
         assert run(a, one, "import os\nos._exit(0)").status == "crashed"
@@ -394,16 +394,14 @@ def test_stop_and_the_budget_end_the_episode_from_code():
         episode = Episode(current, made)
         episode.start()
         scan = """
-from quantify_scheduler import Schedule
-from quantify_scheduler.operations.gate_library import Measure
-from quantify_scheduler.operations.pulse_library import IdlePulse, SetClockFrequency
+from qblox_scheduler import IdlePulse, Measure, Schedule, SetClockFrequency
 s = Schedule("scan", repetitions=1024)
-f0 = device.get_element("q0").clock_freqs.readout()
+f0 = device.get_element("q0").clock_freqs.readout
 lab.set_lo("readout:q0", f0)
 for i in range(41):
     s.add(IdlePulse(18e-6))
-    s.add(SetClockFrequency(clock="q0.ro", clock_freq_new=f0 + (i - 20)*1e6))
-    s.add(Measure("q0", acq_index=i))
+    s.add(SetClockFrequency(clock="q0.ro", frequency=f0 + (i - 20)*1e6))
+    s.add(Measure("q0", coords={"point": i}))
 for attempt in range(8):
     try:
         lab.run(s, "discovery")
@@ -428,22 +426,20 @@ for attempt in range(8):
 CELLS = ["import random\nrandom.seed(5)\nnotes = [random.random()]\nprint(notes)",
          "notes.append(lab.state()['remaining_s'])\nprint(notes)",
          """
-from quantify_scheduler import Schedule
-from quantify_scheduler.operations.gate_library import Measure
-from quantify_scheduler.operations.pulse_library import IdlePulse, SetClockFrequency
+from qblox_scheduler import IdlePulse, Measure, Schedule, SetClockFrequency
 def scan(center, repetitions=256):
-    lab.set_lo("readout:q0", device.get_element("q0").clock_freqs.readout())
+    lab.set_lo("readout:q0", device.get_element("q0").clock_freqs.readout)
     s = Schedule("scan", repetitions=repetitions)
     for i in range(21):
         s.add(IdlePulse(18e-6))
-        s.add(SetClockFrequency(clock="q0.ro", clock_freq_new=center + (i - 10)*2e6))
-        s.add(Measure("q0", acq_index=i))
-    return abs(lab.run(s, "discovery")[0]).values
-trace = scan(device.get_element("q0").clock_freqs.readout())
+        s.add(SetClockFrequency(clock="q0.ro", frequency=center + (i - 10)*2e6))
+        s.add(Measure("q0", coords={"point": i}))
+    return abs(lab.run(s, "discovery")["q0"]).values
+trace = scan(device.get_element("q0").clock_freqs.readout)
 notes.append(float(trace.min()))
 print(notes)
 """,
-         "notes.append(float(scan(device.get_element('q0').clock_freqs.readout() + 4e6).min()))\nprint(notes)",
+         "notes.append(float(scan(device.get_element('q0').clock_freqs.readout + 4e6).min()))\nprint(notes)",
          "print(len(notes), notes[-1], lab.state()['lab_time_s'])"]
 
 
@@ -481,8 +477,8 @@ def test_an_interrupted_episode_resumes_with_its_interpreter():
 def test_a_resumed_episode_whose_code_does_not_repeat_keeps_the_lab_and_restarts_the_interpreter():
     chosen = provider()
     cells = ["import os\ncount = 64 + os.urandom(1)[0]\nprint('chosen')",
-             CELLS[2].replace("trace = scan(device.get_element(\"q0\").clock_freqs.readout())",
-                              "trace = scan(device.get_element(\"q0\").clock_freqs.readout(), count)")
+             CELLS[2].replace("trace = scan(device.get_element(\"q0\").clock_freqs.readout)",
+                              "trace = scan(device.get_element(\"q0\").clock_freqs.readout, count)")
              .replace("notes.append(float(trace.min()))\nprint(notes)", "print('scanned')")]
     first = session("2q1c", SEED)
     with Sandbox(chosen, QUICK) as made:

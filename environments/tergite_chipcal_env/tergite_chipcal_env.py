@@ -15,7 +15,7 @@ Actions are JSON in text: there is no tool calling. Guided decoding (JSON schema
 this path; a reply that does not parse costs one turn and is shown back as an invalid action.
 
 With ``--env.taskset.interface schedule`` the model writes Python instead (the code interface, tier 2q1c): each
-reply holds one fenced ``python`` block that builds Quantify schedules; it runs in a sandbox on the machine that
+reply holds one fenced ``python`` block that builds qblox-scheduler schedules; it runs in a sandbox on the machine that
 runs this environment, the environment simulates the compiled schedules and replies with what the code printed.
 The chips, the lab-time budget, the final benchmark and the reward are the same. See ``chipcal.schedule``.
 """
@@ -48,9 +48,13 @@ class ChipcalTasksetConfig(vf.TasksetConfig):
     """Override the tier's turn cap."""
     interface: str = "json"
     """json: one JSON node action per reply (the benchmark's interface). schedule: each reply holds Python code
-    that builds Quantify schedules; it runs in a sandbox next to this environment (tier 2q1c only)."""
+    that builds qblox-scheduler schedules; it runs in a sandbox next to this environment (tier 2q1c only)."""
     sandbox: str | None = None
     """Schedule interface: "bubblewrap" or "docker". Default: the first that works on this machine."""
+    guidance: str = "full"
+    """Schedule interface: "full" gives the model reference material in the sandbox (scheduler documentation, the
+    public source of a calibration suite, worked examples) and the guidance sections of the prompt; "none" is the
+    bare interface. Scores at the two levels are not comparable."""
 
 
 class ChipcalData(vf.TaskData):
@@ -61,6 +65,8 @@ class ChipcalData(vf.TaskData):
     interface: str | None = None
     """"schedule" on the code interface; unset on the JSON interface, whose task rows are as before."""
     sandbox: str | None = None
+    guidance: str | None = None
+    """Schedule interface: the level of guidance of the task; unset on the JSON interface."""
 
 
 class ChipcalState(vf.State):
@@ -133,9 +139,10 @@ class ChipcalTaskset(vf.Taskset[ChipcalTask, ChipcalTasksetConfig]):
             seeds = range(first, first + self.config.n_chips)
         if self.config.interface == "schedule":
             return [ChipcalTask(ChipcalData(id=f"{tier}-{seed}", name=f"{tier} chip {seed}", prompt=None,
-                                            system_prompt=_code_prompt(tier, self.config.max_turns), tier=tier,
-                                            seed=seed, visual=False, max_turns=self.config.max_turns,
-                                            interface="schedule", sandbox=self.config.sandbox))
+                                            system_prompt=_code_prompt(tier, self.config.max_turns, self.config.guidance),
+                                            tier=tier, seed=seed, visual=False, max_turns=self.config.max_turns,
+                                            interface="schedule", sandbox=self.config.sandbox,
+                                            guidance=self.config.guidance))
                     for seed in seeds]
         if self.config.interface != "json":
             raise ValueError(f"unknown interface {self.config.interface!r}; there are json and schedule")
@@ -148,13 +155,14 @@ class ChipcalTaskset(vf.Taskset[ChipcalTask, ChipcalTasksetConfig]):
                 for seed in seeds]
 
 
-def _code_prompt(tier: str, max_turns: int | None) -> str:
-    """The system prompt of the schedule interface: the instruments, the pinned API and the limits."""
+def _code_prompt(tier: str, max_turns: int | None, guidance: str = "full") -> str:
+    """The system prompt of the schedule interface: the instruments, the pinned API and the limits, and at
+    guidance "full" the sections on the reference material, the worked examples and common mistakes."""
     from chipcal.schedule.prompt import system_prompt
     from chipcal.schedule.runner import TIER
     if tier != TIER:
         raise ValueError(f"the schedule interface runs on tier {TIER} only")
-    return system_prompt(max_turns=int(max_turns or tiers.make_env(tier).max_turns))
+    return system_prompt(max_turns=int(max_turns or tiers.make_env(tier).max_turns), guidance=guidance)
 
 
 _PROVIDERS: dict = {}
@@ -246,7 +254,7 @@ class ChipcalEnv(vf.SingleAgentEnv):
         data = task.data
         provider = await asyncio.to_thread(_provider, data.sandbox)
         session = Session(await asyncio.to_thread(make_env, data.tier, data.seed, data.max_turns))
-        box = Sandbox(provider)
+        box = await asyncio.to_thread(Sandbox, provider, guidance=data.guidance or "none")
         try:
             episode = Episode(session, box)
             observation = await asyncio.to_thread(episode.start)

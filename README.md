@@ -99,13 +99,21 @@ a named tier the tasks are the frozen benchmark chips.
 ### The code interface (experimental)
 
 A second interface on the same chips with the same score: instead of one JSON node action per turn, the model
-writes Python that builds [quantify-scheduler](https://quantify-os.org/docs/quantify-scheduler/) schedules. The
-real Qblox compiler turns each schedule into a program for a dummy Cluster, and the environment simulates what that
-program says and returns integrated I/Q values, with no analysis and no plot. The code runs in a sandbox (bubblewrap
-or docker) that holds the pinned instrument stack and, of chipcal, only the one client file.
+writes Python that builds [qblox-scheduler](https://pypi.org/project/qblox-scheduler/) schedules (version 1.x, the
+successor of quantify-scheduler). The real Qblox compiler turns each schedule into a program for a dummy Cluster,
+and the environment simulates what that program says and returns integrated I/Q values, with no analysis and no
+plot. The code runs in a sandbox (bubblewrap or docker) that holds the pinned instrument stack and, of chipcal,
+only the one client file.
+
+By default the sandbox also holds reference material for the model to read: worked examples, the scheduler's
+documentation, and the public source and documentation of
+[tergite-autocalibration](https://github.com/tergite/tergite-autocalibration) as instruction material on method
+(written for the older quantify-scheduler stack, which the prompt states). That material is downloaded from its
+pinned public sources when the sandbox is set up; this repository does not hold it. `--guidance none` runs the bare
+interface without it.
 
 ```bash
-python -m chipcal.schedule.sandbox setup      # once: the sandbox's own Python environment
+python -m chipcal.schedule.sandbox setup      # once: the sandbox's own Python environment and the reference material
 python -m chipcal.run --interface schedule --tier 2q1c --seed 3000000 --out runs/code-demo \
     --base-url http://127.0.0.1:8000/v1 --model <model>
 ```

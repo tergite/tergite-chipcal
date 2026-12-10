@@ -9,6 +9,10 @@ and saw. The first is the episode for every purpose of scoring: replayed on the 
 and the same score, without the model and without its code. The second is the transcript. An interrupted
 episode resumes from the two (``chipcal.schedule.episode.Episode.resume``). A finished one leaves
 ``requests.jsonl.gz``, ``transcript.json`` and ``run.json``.
+
+An episode runs at one level of guidance (``chipcal.schedule.prompt``): ``full``, the default, gives the model the
+reference material of the sandbox and the guidance sections of the prompt; ``none`` is the bare interface.
+``run.json`` records the level and, for ``full``, which material it was.
 """
 from __future__ import annotations
 
@@ -126,29 +130,41 @@ def make_env(tier, seed, max_turns=None):
     return env
 
 
+def guidance_of(metadata: dict) -> str:
+    """The level of guidance a ``run.json`` records; runs from before the levels existed had none."""
+    return ((metadata or {}).get("guidance") or {}).get("level", "none")
+
+
 def run(tier, seed, out, *, client, temperature=.7, max_turns=None, resume=True, sandbox=None, limits=None,
-        history_chars=HISTORY_CHARS) -> dict:
+        history_chars=HISTORY_CHARS, guidance="full") -> dict:
     """One episode of the code interface on chip ``seed``; returns the transcript (``transcript.json``).
 
     ``sandbox`` is a provider from ``chipcal.schedule.sandbox`` (the first that works here when None). With
-    ``resume`` an interrupted episode continues from its logs and a finished one is returned as recorded."""
+    ``resume`` an interrupted episode continues from its logs and a finished one is returned as recorded.
+    ``guidance`` is "full" (reference material in the sandbox, guidance sections in the prompt) or "none"."""
     from chipcal.run import atomic_json
     out, tier = Path(out), tiers.get(tier)
     if tier.name != TIER:
         raise ValueError(f"the code interface runs on tier {TIER} only: couplers are simulated in isolated cells, so a "
                          "schedule on a larger chip has no defined physics yet")
+    if guidance not in sandboxmod.GUIDANCE:
+        raise ValueError(f"guidance is one of {list(sandboxmod.GUIDANCE)}, not {guidance!r}")
     previous = json.loads((out / "run.json").read_text()) if (out / "run.json").exists() else None
     if previous is not None and not resume:
         raise FileExistsError(out)
+    if previous is not None and guidance_of(previous) != guidance:
+        raise ValueError(f"{out} holds an episode run with guidance {guidance_of(previous)!r}; it cannot go on with "
+                         f"guidance {guidance!r}")
     if previous is not None and previous.get("status") == "complete" and (out / "transcript.json").exists():
         return json.loads((out / "transcript.json").read_text())
     out.mkdir(parents=True, exist_ok=True)
     provider = sandbox or sandboxmod.provider()
     limits = limits or sandboxmod.Limits()
+    material = {"level": guidance, **({"reference": sandboxmod.reference_pins()} if guidance == "full" else {})}
     metadata = dict(tier=tier.name, seed=int(seed), split=tiers.split_of(seed), generator=tiers.GENERATOR_VERSION,
                     interface="schedule", temperature=temperature, started=time.time(), status="running",
                     resumed=bool(previous), segments=int((previous or {}).get("segments", 0)) + 1,
-                    sandbox=provider.name, client=sandboxmod.pins(),
+                    sandbox=provider.name, client=sandboxmod.pins(), guidance=material,
                     limits=dict(cpu_s=limits.cpu_s, wall_s=limits.wall_s, memory_bytes=limits.memory_bytes,
                                 output_chars=limits.output_chars))
     atomic_json(out / "run.json", metadata)
@@ -161,7 +177,7 @@ def run(tier, seed, out, *, client, temperature=.7, max_turns=None, resume=True,
         return make_env(tier, seed, max_turns)
     try:
         turns = []
-        with sandboxmod.Sandbox(provider, limits) as box:
+        with sandboxmod.Sandbox(provider, limits, guidance) as box:
             stored_requests, stored_turns = _records(requests_path), _records(turns_path)
             count = min(len(stored_requests), len(stored_turns))
             if previous is not None and count:
@@ -179,7 +195,7 @@ def run(tier, seed, out, *, client, temperature=.7, max_turns=None, resume=True,
                 episode = Episode(Session(fresh(), sink=_append(requests_path)), box, sink=_append(turns_path, turns))
                 first = episode.start()
             session = episode.session
-            system = system_prompt(max_turns=session.max_turns, limits=limits, code_chars=CODE_CHARS)
+            system = system_prompt(max_turns=session.max_turns, limits=limits, code_chars=CODE_CHARS, guidance=guidance)
             while not episode.over:
                 completion = client.generate(conversation(system, first, turns, history_chars), temperature=temperature)
                 episode.step(completion.text, usage=completion.raw)
@@ -187,7 +203,8 @@ def run(tier, seed, out, *, client, temperature=.7, max_turns=None, resume=True,
                 print(json.dumps({"turn": last["turn"], "status": last["status"], "requests": last["requests"],
                                   "lab_time_s": last["lab_time_s"]}), flush=True)
         score = session.score()
-        transcript = {"interface": "schedule", "tier": tier.name, "seed": int(seed), "system_prompt": system,
+        transcript = {"interface": "schedule", "tier": tier.name, "seed": int(seed), "guidance": guidance,
+                      "system_prompt": system,
                       "first_message": first, "turns": turns, "score": score, "end_reason": session.end_reason,
                       "final_config": [config.as_dict() for config in session.chain_env.configs]}
         atomic_json(out / "transcript.json", transcript)
@@ -210,4 +227,4 @@ def replay_score(tier, seed, turns, max_turns=None) -> dict:
     return session.score()
 
 
-__all__ = ["code_client", "conversation", "make_env", "read_requests", "replay_score", "run", "write_gz"]
+__all__ = ["code_client", "conversation", "guidance_of", "make_env", "read_requests", "replay_score", "run", "write_gz"]

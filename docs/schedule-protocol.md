@@ -2,15 +2,16 @@
 
 The benchmark's interface is one JSON node action per turn ([README](../README.md#the-task)). The code interface
 is a second way to work on the same chips: the agent writes Python that builds
-[quantify-scheduler](https://quantify-os.org/docs/quantify-scheduler/) schedules, the real Qblox compiler turns
-each schedule into a program for a dummy Cluster, and the environment simulates what that program says.
+[qblox-scheduler](https://pypi.org/project/qblox-scheduler/) schedules (the successor of quantify-scheduler), the
+real Qblox compiler turns each schedule into a program for a dummy Cluster, and the environment simulates what that
+program says.
 
 - The chips, the lab-time budget, the commits, the final benchmark and the score are the ones of the JSON
   interface. Only the way a measurement is asked for changes.
 - It runs on tier **2q1c** only.
 - It is a separate track. The JSON interface, its leaderboard entries and their verification are unchanged.
 
-> **Status: experimental.** No model has been evaluated on this track yet. The physics is the simulator's
+> **Status: experimental.** No result on this track has been published yet. The physics is the simulator's
 > ([physics.md](physics.md)); the idealisations that are specific to this interface are listed
 > [below](#idealisations).
 
@@ -22,14 +23,17 @@ of chipcal only the one client file. Set it up once:
 ```bash
 pip install -e ".[llm]"
 python -m chipcal.schedule.sandbox setup        # the client's environment, in ~/.cache/chipcal-client/venv
-python -m chipcal.schedule.sandbox check        # says which sandbox will be used here
+python -m chipcal.schedule.sandbox check        # says which sandbox will be used here, and whether it has the reference material
 ```
 
+`setup` needs the network once: it installs the pinned packages and downloads the
+[reference material](#guidance) of the track. The sandbox itself has no network.
+
 The sandbox is [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap` on the PATH and unprivileged user
-namespaces allowed) or docker (`docker build -t chipcal-client:1 src/chipcal/schedule/client`; build it again
-after an upgrade, because an image that holds another version of the client file is refused). `--sandbox` or
-`CHIPCAL_SANDBOX` picks one; without them the first that works is used. `CHIPCAL_CLIENT_PYTHON` points bubblewrap
-at a client environment elsewhere.
+namespaces allowed) or docker (`docker build -t chipcal-client:2 src/chipcal/schedule/client`; build it again
+after an upgrade, because an image that holds another version of the client file or of the reference material is
+refused). `--sandbox` or `CHIPCAL_SANDBOX` picks one; without them the first that works is used.
+`CHIPCAL_CLIENT_PYTHON` points bubblewrap at a client environment elsewhere.
 
 ```bash
 python -m chipcal.run --interface schedule --tier 2q1c --seed 3000000 --out runs/code-demo \
@@ -43,55 +47,57 @@ The run folder holds `transcript.json` (every turn: the model's reply, the code 
 `requests.jsonl.gz` (what the environment executed: the episode, for every purpose of scoring) and `run.json`
 (the score).
 
-The pinned versions are quantify-scheduler 0.21.2 and qblox-instruments 0.14.2, as tergite-autocalibration pins
-them. The system prompt states them, because later releases name the same arguments differently. The pins are in
+The pinned versions are qblox-scheduler 1.1.1 and qblox-instruments 1.1.1. The system prompt states them and the
+argument names of this release, because models know the older quantify-scheduler better. The pins are in
 `src/chipcal/schedule/client/requirements.txt`, which `setup` and the Dockerfile install, and again as the `client`
-extra of the package. chipcal itself never imports these packages and keeps its four dependencies. The sandbox's
-environment is a separate one on purpose: a provider refuses to start from an environment that has chipcal
-installed.
+extra of the package. Two of them need a word:
+
+- qblox-instruments is held at 1.1.1. The Q1ASM assembler of later releases needs glibc 2.38, which Rocky 9 and
+  Ubuntu 22.04 do not have.
+- The transmon element (`BasicTransmonElement`) is no longer part of qblox-scheduler 1.x. It is in
+  qblox-applications, which has no release on PyPI: `requirements-nodeps.txt` installs the archive of one commit of
+  its public repository, checked by hash and without its dependency list (which names development tools).
+
+chipcal itself never imports these packages and keeps its four dependencies. The sandbox's environment is a
+separate one on purpose: a provider refuses to start from an environment that has chipcal installed.
 
 ## A turn
 
 Each reply of the model holds one fenced `python` block (the last one runs). It is executed in a Python
-interpreter that stays alive for the whole episode, where two objects already exist: `device`, a
-quantify-scheduler `QuantumDevice` of the chip, and `lab`. The model gets back what the code printed and one status
-line.
+interpreter that stays alive for the whole episode, where these already exist: `device`, a qblox-scheduler
+`QuantumDevice` of the chip, `lab`, the gate class `Rxy12` and numpy as `np`. The model gets back what the code
+printed and one status line.
 
 ```python
-import numpy as np
-from quantify_scheduler import Schedule
-from quantify_scheduler.enums import BinMode
-from quantify_scheduler.operations.gate_library import Measure
-from quantify_scheduler.operations.pulse_library import IdlePulse, SetClockFrequency
+from qblox_scheduler import DType, IdlePulse, Measure, Schedule, SetClockFrequency, linspace
 
 qubit = "q0"
-design = lab.state()["design_frequencies_hz"][qubit]["readout"]
-frequencies = np.linspace(design - 200e6, design + 200e6, 401)
+design = device.get_element(qubit).clock_freqs.readout
 lab.set_lo(f"readout:{qubit}", design)
 
 schedule = Schedule("resonator scan", repetitions=512)
-for index, frequency in enumerate(frequencies):
+with schedule.loop(linspace(design - 200e6, design + 200e6, 401, dtype=DType.FREQUENCY)) as frequency:
     schedule.add(IdlePulse(18e-6))
-    schedule.add(SetClockFrequency(clock=f"{qubit}.ro", clock_freq_new=frequency))
-    schedule.add(Measure(qubit, acq_index=index, bin_mode=BinMode.AVERAGE))
+    schedule.add(SetClockFrequency(clock=f"{qubit}.ro", frequency=frequency))
+    schedule.add(Measure(qubit, coords={"frequency": frequency}))
 
-data = lab.run(schedule, "discovery")
-signal = np.abs(data[0].values.ravel())
-print("deepest point at", frequencies[signal.argmin()], "Hz")
+data = lab.run(schedule, "discovery")[qubit]
+signal = np.abs(data.values)
+print("deepest point at", data["frequency"].values[signal.argmin()], "Hz")
 ```
 
 ```
 deepest point at 6600000000.0 Hz
-[lab] reply 1 of 150 | requests 2 of 600 | lab time 9.1 s used, 28790.9 s left
+[lab] reply 1 of 150 | requests 1 of 600 | lab time 9.1 s used, 28790.9 s left
 ```
 
 `lab.run` compiles the schedule with the Qblox backend, sends the compiled program to the environment as an
 [event list](#the-event-list), writes the returned values into the dummy Cluster and returns what
-`InstrumentCoordinator.retrieve_acquisition()` returns: integrated I/Q values, one complex variable per
-acquisition channel. The lab returns nothing else: no state labels, no fits, no plots. The other calls are
-`lab.commit_frequency`, `lab.commit`, `lab.benchmark` (the environment's own interleaved RB of the committed gate),
-`lab.state` and `lab.stop`. The full text the model is given is `chipcal.schedule.prompt.system_prompt()`; like the
-JSON interface's prompt it describes the instruments and the API and holds no calibration strategy.
+`HardwareAgent.run` of qblox-scheduler returns: an `xarray.Dataset` of integrated I/Q values with one complex
+variable per measured qubit, named after the qubit, and the `coords` of the acquisitions as coordinates. The lab
+returns nothing else: no state labels, no fits, no plots. The other calls are `lab.commit_frequency`,
+`lab.commit`, `lab.benchmark` (the environment's own interleaved RB of the committed gate), `lab.state` and
+`lab.stop`. The full text the model is given is `chipcal.schedule.prompt.system_prompt()`.
 
 What can go wrong on the model's side costs that turn and nothing else: a reply without code, a syntax error, an
 exception, code that runs past a limit or kills its interpreter (the interpreter is then replaced by an empty one
@@ -99,11 +105,68 @@ and the model is told). An exception is printed as Python prints it, from the co
 the exceptions that led to it. The episode ends as on the JSON interface: `lab.stop()`, the reply cap or the lab-time
 budget, always in a scored stop. If the sandbox cannot be restarted, the chip is scored as it stands.
 
+## Guidance
+
+An episode runs at one of two levels of guidance. `--guidance` of `chipcal.run` and `scripts/evaluate.py`, the
+`guidance` argument of `chipcal.schedule.runner.run` and `--env.taskset.guidance` of the verifiers environment set
+it; the default is `full`.
+
+| | `full` (default) | `none` |
+|---|---|---|
+| System prompt | the task, the instruments, the pinned API and the limits, then three more sections: the reference material and how to read it, two worked examples, common mistakes | the task, the instruments, the pinned API and the limits |
+| Sandbox | holds the reference material, read-only at `/opt/reference`, and the reader `ref` | holds neither |
+
+Nothing in the guidance is about a chip: the prompt takes no chip, and the material is the same in every episode.
+What to measure, in which order, and how to read the data remains the model's work at both levels. `none` is the
+bare interface, kept as a control. Scores at the two levels are not comparable: `run.json` records the level and
+the pins of the material, a run folder is not continued at another level, and a leaderboard entry states its
+level.
+
+The reference material is reading material. It has three parts:
+
+| Folder | What it is | Where it comes from |
+|---|---|---|
+| `examples/` | seven short schedules written for this lab, one per kind of experiment; each runs as it stands (`tests/test_schedule_guidance.py`) | this repository (`src/chipcal/schedule/client/reference/`) |
+| `qblox-scheduler/` | the reference documentation and the changelog of the pinned qblox-scheduler | the release's source archive |
+| `tergite-autocalibration/` | the Python source and the documentation of one public release of [tergite-autocalibration](https://github.com/tergite/tergite-autocalibration), an open-source calibration suite for fixed-frequency transmons with tunable couplers: for every calibration node its schedule, its analysis and its sweep axes | the release on PyPI and its tag on GitHub |
+
+tergite-autocalibration is written for an older software stack (quantify-scheduler 0.21, qblox-instruments 0.14, its
+own runner and a Redis store). It cannot be imported or run in the sandbox, its argument names differ from the
+installed qblox-scheduler, and its numbers belong to other chips. The prompt says so, and
+`tergite-autocalibration/READ_FIRST.md` in the folder (written here) says where things are and how its schedules
+translate. Its configuration templates and example data are left out.
+
+**The third-party material is downloaded, never stored here.** `src/chipcal/schedule/client/reference.json` names
+every source by URL, size and SHA-256, and `fetch_reference.py` (standard library only) downloads each one, checks
+it, keeps the listed text files and checks them again against one hash per source. `sandbox setup` runs it for
+bubblewrap (the folder sits next to the client's packages), `python -m chipcal.schedule.sandbox reference` runs it
+alone, and the Dockerfile runs it during the image build. A sandbox whose material is missing or is not the one
+this version of chipcal describes is refused at guidance `full`, with the command that builds it. `setup
+--no-reference` skips the download for runs at guidance `none`.
+
+The sandbox has Python and no shell tools, so `ref` stands in for `ls`, `find`, `grep` and `cat`:
+
+```python
+ref.ls("examples")
+ref.find("chevron")
+ref.grep("SetClockFrequency", "tergite-autocalibration", files="*measurement.py", context=2)
+ref.read("examples/04_flux_pulse_sweep.py")
+text = ref.text("tergite-autocalibration/READ_FIRST.md")
+```
+
+`ref.ls("installed")` also lists the source of the installed qblox-scheduler and qblox-applications. Reading costs
+no lab time and no request. It does cost replies, which are capped.
+
+The common mistakes in the prompt come from the first recorded episodes on this track: one point per request until
+the request cap, the lab's benchmark used as a search probe, tool-call markup in place of a code block, tones
+outside the band of their LO, quantify-scheduler argument names, acquisitions without their own `coords`. They are
+about using the interface without wasting replies, requests and lab time; they do not say how to find a gate.
+
 ## Two sides
 
 | | Trusted side | Untrusted side |
 |---|---|---|
-| Holds | the chip, the simulator, the lab clock, the budget, the commits, the score | the model's Python, quantify-scheduler, QCoDeS, the dummy Cluster |
+| Holds | the chip, the simulator, the lab clock, the budget, the commits, the score | the model's Python, qblox-scheduler, QCoDeS, the dummy Cluster; at guidance `full` the reference material |
 | Runs in | the environment's process | the sandbox |
 | Code | `chipcal.schedule` (`events`, `plan`, `executor`, `session`, `episode`, `sandbox`) | one file, `chipcal/schedule/client/chiplab.py`, copied into the sandbox |
 
@@ -114,20 +177,22 @@ seed and has no network. A provider refuses to start from an environment that ha
 Only JSON crosses the boundary, one object per line on two pipes. Every line from the sandbox is bounded in
 length, parsed by a strict reader (no duplicate keys, no NaN) and checked key by key against the schema. The
 trusted side never imports, unpickles or evaluates anything the sandbox produced, and it does not import
-quantify-scheduler: waveforms cross as samples. What goes back is the public lab state, acquisition values, lab
+qblox-scheduler: waveforms cross as samples. What goes back is the public lab state, acquisition values, lab
 times and error messages. An error describes the request, never the chip.
 
 The boundary is the operating system's. Nothing filters, parses or restricts the code itself.
 
 - **bubblewrap:** new user, pid, network, ipc and uts namespaces. The file tree holds, read-only and at fixed
   paths, the client's Python and packages, the host's shared libraries (`/usr/lib*`), one shell (the dummy Cluster
-  starts its assembler through it) and the client file, plus an empty scratch directory. No home directory, no
-  repository, and no `/proc`: its mount table would name the host directories those trees are bound from. Memory
-  and file size are limited per process, CPU time over the whole process tree.
+  starts its assembler through it) and the client file, plus an empty scratch directory; at guidance `full` also
+  the reference material. No home directory, no repository, and no `/proc`: its mount table would name the host
+  directories those trees are bound from. Memory and file size are limited per process, CPU time over the whole
+  process tree.
 - **docker:** no network, read-only root, in-memory scratch space, every capability dropped, one CPU, a memory
-  limit for the container and a data-size limit per process. The image holds Python, the pinned packages and the
-  client file, so a container has no mount from the host. An execution is bounded by wall time only: the
-  container's CPU time is not read.
+  limit for the container and a data-size limit per process. The image holds Python, the pinned packages, the
+  client file and the reference material, so a container has no mount from the host; at guidance `none` an empty
+  read-only mount covers the material. An execution is bounded by wall time only: the container's CPU time is not
+  read.
 
 Each episode has its own sandbox, destroyed on every exit path. The interpreter also exits by itself when the
 environment's end of its pipe closes, so none outlives a killed environment.
@@ -174,7 +239,7 @@ with a message that describes the request.
 
 `chipcal.schedule.node_events.node_list(lab, action, config)` writes the event list of each calibration node by
 hand. These lists are the executor's test oracles, and a scripted policy can speak the protocol with them without
-Quantify.
+qblox-scheduler.
 
 `tests/schedule_reference.py` is such a policy: the scripted baseline's routine on request lines alone. It asks for
 every acquisition shot by shot, measures each qubit's three pointer positions in its own readout calibration,
@@ -199,10 +264,10 @@ others.
 For a soft-square flux pulse at zero phase the `gates` executor is the nodes' solver number for number: each of
 the nine cell nodes, run through its event list, gives the node's populations to rounding error on frozen chips of
 every tier, and each first-light scan gives the JSON interface's data. With the same random stream the bins are
-bit-identical, and so are the bins of the same schedules written in Quantify and compiled in the sandbox
+bit-identical, and so are the bins of the same schedules written with qblox-scheduler and compiled in the sandbox
 (`tests/test_schedule_executor.py`, `tests/test_schedule_session.py`, `tests/test_schedule_client.py`).
 
-**Readout.** An acquisition returns the mean (or, in append mode, every shot) of a point in the I/Q plane: one
+**Readout.** An acquisition returns the mean (or, for a single-shot acquisition, every shot) of a point in the I/Q plane: one
 pointer position per qubit state (0, 1 or 2), chosen shot by shot from the simulated populations through the
 qubit's assignment matrix, plus Gaussian noise. The three positions of a qubit lie on one circle, and they move
 with the coupler current. This is the dispersive I/Q model that sits under the JSON interface's classified counts:
@@ -238,7 +303,7 @@ A rejected request costs no lab time.
 
 | | Limit |
 |---|---|
-| One request | 16 MB of JSON, 100 000 events, loops nested 4 deep, 1024 waveforms of at most 16 384 samples (1 048 576 in all), 10 000 acquisitions per repetition, 8192 repetitions, 20 s of schedule per repetition, 101 DC currents, 1 048 576 values returned shot by shot (the acquisitions in append mode times their repetitions, counting every current) |
+| One request | 16 MB of JSON, 100 000 events, loops nested 4 deep, 1024 waveforms of at most 16 384 samples (1 048 576 in all), 10 000 acquisitions per repetition, 8192 repetitions, 20 s of schedule per repetition, 101 DC currents, 1 048 576 values returned shot by shot (the single-shot acquisitions times their repetitions, counting every current) |
 | Coupler experiments | 5000 shots per request counting every current; 16 to 4096 repetitions of every acquisition; a delay inside a shot of at most 500 µs; coupler currents within ±3.1 mA; the node grammar's spans and point counts for drive frequencies, flux tones, amplitudes and durations |
 | First-light scans | 5 to 1001 evenly spaced frequencies; 64 to 8192 repetitions; at least 20 µs of schedule per point |
 | One execution of code | 32 requests (16 rejected ones), 120 s of CPU time, 600 s of wall time (the lab's own time not counted), 6 GiB of memory per process, 64 MiB per file, 20 000 characters of output, 512 protocol lines |
@@ -250,14 +315,36 @@ the JSON grammar's (`chipcal.core.actions.LIMITS`) and are stated in the system 
 cannot drift. The request limits are sized so that the largest sweep the JSON grammar accepts (5000 points read on
 both qubits) fits as an event list.
 
-The pinned compiler has a limit of its own, which the lab leaves as it is. quantify-scheduler 0.21.2 requires a
-schedule that changes a clock's frequency or phase to end on its 4 ns grid, and it checks the schedule's duration
-multiplied by its repetitions with a tolerance of 0.0011 ns. Floating-point rounding grows past that for a long
-sweep: 200 points of about 200 µs compile at 1024 repetitions and are refused at 4096 with
-`NcoOperationTimingError`, and so is a sweep of 1107 points of 250 µs at 100 repetitions. The error the code sees
-carries the library's own remedy (set `quantify_scheduler.backends.qblox.constants.GRID_TIME_TOLERANCE_TIME` to
-1.1e-2), which works here as it does on the instrument stack; a shorter schedule works too. Event lists that are
-not made by the compiler (`node_list`) are not affected.
+The instrument has a limit of its own, which the lab leaves as it is: a sequencer of the Cluster holds a program
+of 12 288 instructions (a readout module) or 16 384 (a control module). A sweep written out point by point in
+Python adds about ten instructions per point to the readout program, so it compiles up to roughly 1000 points; the
+1107 points of a large `cz_parametrization` written that way are refused by the compiler. The same sweep written as
+a real-time loop (`with schedule.loop(linspace(...)) as x:`) compiles to a few dozen instructions at any number of
+points, and gives the same event list. The compiler's error suggests `rel_time=None` instead, which
+[the client refuses](#what-the-client-refuses); the client passes the error on with the remedy that works here.
+Event lists that are not made by the compiler (`node_list`) are not affected.
+
+### What the client refuses
+
+qblox-scheduler 1.x is more than a compiler: its `Schedule` may be cut into several programs that run one after
+another, and its acquisition data is keyed by `coords`. In a few places it would hand back something other than
+what the code asks for, without an error. The client stops there with the reason, before the lab is asked and at
+no cost (`tests/test_schedule_client.py`):
+
+| Code | What the library would do | The client |
+|---|---|---|
+| Two acquisitions of one qubit with the same `coords` (or none) | average them into one value | refuses; every acquisition needs its own `coords` |
+| `rel_time=None` on an operation or a loop, with repetitions | run the program once, whatever the repetitions | refuses |
+| A schedule that the library cuts into several parts (a loop with `rel_time=None`, a loop that sets a parameter) | run the parts one after another | refuses: one real-time program per `lab.run` |
+| `Measure(q, acq_index=...)`, `bin_mode=...` and other keywords the gate does not take | ignore the keyword | refuses and names what the gate takes |
+| A gate with a changed pulse (`X(q, amp180=...)`, a changed duration, port or clock) | play the changed pulse | refuses: the lab's gates are fixed 40 ns rotations |
+
+Three things the installed software can do are not available in the lab and are refused the same way: averaged and
+single-shot acquisitions mixed on one readout line, an acquisition protocol other than the integrated I/Q of
+`Measure`, and `frequency=` or `voltage_offset=` as arguments of a pulse (`SetClockFrequency` retunes a clock).
+
+Single shots are asked for with `Measure(..., average_segment_repetitions=False)`: the dataset then holds every
+repetition of every acquisition, with the coordinate `repetition`.
 
 ## Requests a node never made
 
@@ -362,18 +449,21 @@ reply line: four frozen 2q1c chips, 109 measurements, one thread on one performa
   measurements the event list took 1.04 times the node's time in the median and 1.19 times at worst.
 - **A first-light scan takes longer than its node**, which is a closed-form line model of a few milliseconds. The
   same scan as an event list is 1600 to 10 000 events to parse, check and plan: 10 to 80 ms, 0.2 s at worst.
-- **Compiling is the sandbox's time.** Building a `cz_parametrization` schedule in Quantify, compiling it with the
-  Qblox backend and reducing it to an event list takes about 0.4 s of CPU time for 231 sweep points, 0.8 s for 546
-  and 1.8 s for 1107. It counts against the 120 s of an execution and costs no lab time.
+- **Compiling is the sandbox's time.** Building a `cz_parametrization` schedule as two real-time loops, compiling
+  it with the Qblox backend and reducing it to an event list takes about 0.6 s of CPU time for 231 sweep points,
+  1.1 s for 546 and 2.3 s for 1107. It counts against the 120 s of an execution and costs no lab time.
 - **Single shots are the sandbox's time too.** The table is for averaged acquisitions. The largest single-shot
   reply (1 048 576 values, 42 MB of JSON) takes the lab about 1 s longer than the same request averaged. The client
-  then needs about 35 s of CPU time to pass it through its dummy Cluster, which holds one record per shot. That
+  then needs about 22 s of CPU time to pass it through its dummy Cluster, which holds one record per shot. That
   also counts against the 120 s of an execution.
 
 ## Differences from the JSON interface
 
 - **No analysis, no plot.** The model gets I/Q values and what its own code prints. Fits, classification and the
   decision what to measure next are its own.
+- **Guidance is a recorded switch.** At the default level the model can read worked examples, the scheduler's
+  documentation and the source of a calibration suite in its sandbox ([Guidance](#guidance)); the JSON interface
+  has no such material.
 - **Refuse, never repair.** The JSON interface clamps some out-of-range values and tells the agent. This interface
   rejects the request; the code can catch `lab.Rejected` and try again in the same turn.
 - **A turn can hold several requests** (up to 32). The reply cap counts replies, a separate cap counts requests,

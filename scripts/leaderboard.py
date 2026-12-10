@@ -14,7 +14,8 @@ recorded scores. See leaderboard/README.md for the rules.
 
 A model entry of the code interface ("interface": "schedule" in meta.json) holds requests.jsonl.gz in place of
 actions.jsonl: for every episode the protocol requests the environment executed, an event list for each schedule.
-verify replays those requests and nothing else; the code the model wrote is never run.
+verify replays those requests and nothing else; the code the model wrote is never run. Such an entry states the
+level of guidance its episodes ran at ("guidance": "full" or "none"; chipcal.schedule.prompt).
 """
 from __future__ import annotations
 
@@ -111,8 +112,13 @@ def validate(folder: Path) -> list[str]:
     if interface not in INTERFACES:
         problems.append(f"meta.json: interface must be one of {INTERFACES}")
     elif interface == "schedule":
+        from chipcal.schedule.sandbox import GUIDANCE
         if meta.get("kind") != "model" or tier != SCHEDULE_TIER:
             problems.append(f"meta.json: the schedule interface takes model entries on tier {SCHEDULE_TIER}")
+        if meta.get("guidance") not in GUIDANCE:
+            problems.append(f"meta.json: an entry of the schedule interface states its guidance, one of {GUIDANCE}")
+        problems += [f"episode {r.get('seed')} ran with guidance {r.get('guidance')!r}, the entry states {meta.get('guidance')!r}"
+                     for r in rows if r.get("guidance") != meta.get("guidance")]
         try:
             requests = load_requests(folder)
         except (OSError, ValueError, KeyError) as error:
@@ -397,12 +403,15 @@ def new(args) -> None:
     if not rows:
         raise SystemExit(f"no episode rows in {src}/*.jsonl")
     tier = rows[0]["tier"]
+    levels = sorted({r.get("guidance", "none") for r in rows}) if args.interface == "schedule" else []
+    if len(levels) > 1:
+        raise SystemExit(f"the episodes in {src} ran at different levels of guidance ({', '.join(levels)}); an entry has one")
     out.mkdir(parents=True, exist_ok=False)
     meta = {"name": args.name, "kind": args.kind, "track": args.track, "tier": tier, "benchmark": splits.VERSION,
             "chipcal_version": args.chipcal_version, "date": out.name[:10], "submitter": args.submitter,
             **({"model": args.model} if args.kind == "model" else {"policy": rows[0]["policy"]}),
             **({"prompt_addendum_sha256": args.prompt_sha256} if args.prompt_sha256 else {}),
-            **({"interface": "schedule"} if args.interface == "schedule" else {}),
+            **({"interface": "schedule", "guidance": levels[0]} if args.interface == "schedule" else {}),
             "settings": json.loads(args.settings), "notes": args.notes, "link": args.link}
     (out / "meta.json").write_text(json.dumps(meta, indent=2) + "\n")
     (out / "episodes.jsonl").write_text("".join(json.dumps(r) + "\n" for r in sorted(rows, key=lambda r: (r["seed"], r["sample"]))))

@@ -15,11 +15,11 @@ from chipcal.schedule import sandbox as sandboxmod
 from chipcal.schedule.sandbox import Limits
 
 from schedule_episodes import GATE, found, scan_request, session, turn
-from schedule_sandboxes import node_call, node_spec, provider
+from schedule_sandboxes import guided, node_call, node_spec
 from test_env import assert_no_hidden_values
 
 SEED = 3_000_000
-FIXTURE = (Path(__file__).parent / "schedule_quantify_nodes.py").read_text()
+FIXTURE = (Path(__file__).parent / "schedule_qblox_nodes.py").read_text()
 LIMITS = Limits(start_s=120, cpu_s=30, wall_s=60)
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 
@@ -48,7 +48,7 @@ def block(code):
 
 
 def calibration_replies(seed=SEED):
-    """Replies that find every frequency with Quantify scans, commit a gate, benchmark it and stop.
+    """Replies that find every frequency with qblox-scheduler scans, commit a gate, benchmark it and stop.
 
     The values come from a twin session that runs the hand-built lists of the same scans: the two give the same
     bins, so the environment's analysis finds the same lines."""
@@ -76,7 +76,7 @@ def finished(tmp_path_factory):
     """One whole episode run from canned replies: (folder, transcript, the model)."""
     out = tmp_path_factory.mktemp("episode")
     model = Scripted(calibration_replies())
-    transcript = runner.run("2q1c", SEED, out, client=model, sandbox=provider(), limits=LIMITS)
+    transcript = runner.run("2q1c", SEED, out, client=model, sandbox=guided(), limits=LIMITS)
     return out, transcript, model
 
 
@@ -89,7 +89,10 @@ def test_an_episode_leaves_logs_that_replay_to_its_score(finished):
     assert score["discovery_fraction"] == 1.0 and score["final_rb_fidelity_per_coupler"]["c0"] > 0
     assert sorted(p.name for p in out.iterdir()) == ["requests.jsonl.gz", "run.json", "transcript.json", "turns.jsonl"]
     run = json.loads((out / "run.json").read_text())
-    assert run["status"] == "complete" and run["interface"] == "schedule" and run["client"]["quantify-scheduler"] == "0.21.2"
+    assert run["status"] == "complete" and run["interface"] == "schedule" and run["client"]["qblox-scheduler"] == "1.1.1"
+    # The default level of guidance is "full"; the run says which reference material its sandbox held.
+    assert run["guidance"] == {"level": "full", "reference": sandboxmod.reference_pins()} and transcript["guidance"] == "full"
+    assert "REFERENCE MATERIAL" in transcript["system_prompt"]
     # The request log alone gives the score again: no model, no sandbox, none of the model's code.
     requests = runner.read_requests(out)
     assert len(requests) == 9 and "code" not in json.dumps(requests) and "print(" not in json.dumps(requests)
@@ -101,10 +104,10 @@ def test_an_episode_leaves_logs_that_replay_to_its_score(finished):
 def test_a_finished_episode_is_returned_as_recorded(finished):
     out, transcript, _ = finished
     nobody = Scripted([])
-    assert runner.run("2q1c", SEED, out, client=nobody, sandbox=provider(), limits=LIMITS) == transcript
+    assert runner.run("2q1c", SEED, out, client=nobody, sandbox=guided(), limits=LIMITS) == transcript
     assert nobody.calls == 0
     with pytest.raises(FileExistsError):
-        runner.run("2q1c", SEED, out, client=nobody, sandbox=provider(), limits=LIMITS, resume=False)
+        runner.run("2q1c", SEED, out, client=nobody, sandbox=guided(), limits=LIMITS, resume=False)
 
 
 def test_what_the_model_saw_holds_no_hidden_value_and_no_clock(finished):
@@ -125,7 +128,7 @@ def test_what_the_model_saw_holds_no_hidden_value_and_no_clock(finished):
 
 def test_two_runs_of_the_same_replies_are_the_same_episode(finished, tmp_path):
     out, transcript, model = finished
-    again = runner.run("2q1c", SEED, tmp_path / "again", client=Scripted(model.replies), sandbox=provider(), limits=LIMITS)
+    again = runner.run("2q1c", SEED, tmp_path / "again", client=Scripted(model.replies), sandbox=guided(), limits=LIMITS)
     assert again["turns"] == transcript["turns"] and again["score"] == transcript["score"]
     assert runner.read_requests(tmp_path / "again") == runner.read_requests(out)
 
@@ -148,7 +151,7 @@ def test_a_run_interrupted_while_finishing_is_finished_without_the_model_or_a_sa
     state = json.loads((folder / "run.json").read_text())
     (folder / "run.json").write_text(json.dumps({**state, "status": "running"}))
     (folder / "transcript.json").unlink()
-    box = provider()
+    box = guided()
 
     def forbidden(*args, **kwargs):
         raise AssertionError("a finished episode needs no interpreter")
@@ -165,14 +168,14 @@ def test_an_interrupted_run_resumes_from_its_logs(finished, tmp_path):
     out, transcript, model = finished
     broken = Scripted(model.replies, fail_at=4)
     with pytest.raises(ConnectionError):
-        runner.run("2q1c", SEED, tmp_path / "run", client=broken, sandbox=provider(), limits=LIMITS)
+        runner.run("2q1c", SEED, tmp_path / "run", client=broken, sandbox=guided(), limits=LIMITS)
     state = json.loads((tmp_path / "run" / "run.json").read_text())
     assert state["status"] == "failed" and len((tmp_path / "run" / "turns.jsonl").read_text().splitlines()) == 4
     # A turn that was being written when the run died: its line is cut off.
     with open(tmp_path / "run" / "turns.jsonl", "a") as handle:
         handle.write('{"turn": 5, "code": "half a rec')
     rest = Scripted(model.replies)
-    resumed = runner.run("2q1c", SEED, tmp_path / "run", client=rest, sandbox=provider(), limits=LIMITS)
+    resumed = runner.run("2q1c", SEED, tmp_path / "run", client=rest, sandbox=guided(), limits=LIMITS)
     assert rest.calls == 5 and resumed["turns"] == transcript["turns"] and resumed["score"] == transcript["score"]
     assert runner.read_requests(tmp_path / "run") == runner.read_requests(out)
     assert json.loads((tmp_path / "run" / "run.json").read_text())["segments"] == 2
@@ -183,16 +186,23 @@ def test_the_leaderboard_verifies_a_code_entry_from_its_requests_alone(finished,
     out, transcript, _ = finished
     folder = tmp_path / "2026-12-09-scripted-code"
     folder.mkdir()
-    row = {"tier": "2q1c", "seed": SEED, "sample": 0, "policy": "model", "interface": "schedule",
+    row = {"tier": "2q1c", "seed": SEED, "sample": 0, "policy": "model", "interface": "schedule", "guidance": "full",
            **{k: transcript["score"].get(k) for k in ("score", "success", "n_turns", "n_invalid_actions")},
            "final_rb_fidelity_per_coupler": transcript["score"]["final_rb_fidelity_per_coupler"]}
     meta = {"name": "Scripted code", "kind": "model", "model": "none", "track": "raw", "tier": "2q1c", "benchmark": "v0.2",
-            "chipcal_version": "0.2.1", "date": "2026-12-09", "submitter": "a test", "interface": "schedule"}
+            "chipcal_version": "0.2.1", "date": "2026-12-09", "submitter": "a test", "interface": "schedule",
+            "guidance": "full"}
     (folder / "meta.json").write_text(json.dumps(meta))
     (folder / "episodes.jsonl").write_text(json.dumps(row) + "\n")
     with gzip.open(folder / "requests.jsonl.gz", "wt") as handle:
         handle.write(json.dumps({"seed": SEED, "sample": 0, "turns": runner.read_requests(out)}) + "\n")
     assert leaderboard.validate(folder) == []
+    # An entry states the level of guidance its episodes ran at, and every episode ran at it.
+    (folder / "meta.json").write_text(json.dumps({k: v for k, v in meta.items() if k != "guidance"}))
+    assert any("states its guidance" in problem for problem in leaderboard.validate(folder))
+    (folder / "meta.json").write_text(json.dumps({**meta, "guidance": "none"}))
+    assert any("ran with guidance 'full'" in problem for problem in leaderboard.validate(folder))
+    (folder / "meta.json").write_text(json.dumps(meta))
 
     def forbidden(*args, **kwargs):
         raise AssertionError("verification must not start a process")
@@ -203,6 +213,31 @@ def test_the_leaderboard_verifies_a_code_entry_from_its_requests_alone(finished,
     assert len(leaderboard.verify(folder, 1)) == 1
     (folder / "requests.jsonl.gz").unlink()
     assert any("requests.jsonl.gz" in problem for problem in leaderboard.validate(folder))
+
+
+def test_an_episode_runs_at_one_level_of_guidance(finished, tmp_path):
+    """The level is the episode's: it decides the prompt and what the sandbox holds, it is recorded, and an
+    episode's folder is not continued or returned at another level."""
+    out, _, _ = finished
+    nobody = Scripted([])
+    with pytest.raises(ValueError, match="guidance 'full'"):
+        runner.run("2q1c", SEED, out, client=nobody, sandbox=guided(), limits=LIMITS, guidance="none")
+    with pytest.raises(ValueError, match="guidance is one of"):
+        runner.run("2q1c", SEED, tmp_path / "x", client=nobody, sandbox=guided(), limits=LIMITS, guidance="some")
+    assert not (tmp_path / "x").exists()
+    look = "import os\nprint('ref' in dir(), os.path.isdir('/opt/reference') and len(os.listdir('/opt/reference')))"
+    seen = {}
+    for level in ("none", "full"):
+        folder = tmp_path / level
+        made = runner.run("2q1c", SEED, folder, client=Scripted([block(look), block("lab.stop()")]), sandbox=guided(),
+                          limits=LIMITS, guidance=level)
+        run = json.loads((folder / "run.json").read_text())
+        assert made["guidance"] == level == runner.guidance_of(run) and ("reference" in run["guidance"]) == (level == "full")
+        assert ("REFERENCE MATERIAL" in made["system_prompt"]) == (level == "full")
+        seen[level] = made["turns"][0]["observation"].splitlines()[0]
+    assert seen["none"] in ("False False", "False 0")            # no folder (bubblewrap) or an empty one (docker)
+    assert seen["full"] == "True 5"
+    assert runner.guidance_of({}) == "none" and runner.guidance_of({"guidance": {"level": "full"}}) == "full"
 
 
 def test_the_code_interface_is_offered_on_the_single_coupler_tier_only(tmp_path):

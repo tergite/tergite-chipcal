@@ -1,20 +1,21 @@
-"""Quantify schedules of the calibration nodes. A test fixture for the client interpreter.
+"""qblox-scheduler schedules of the calibration nodes. A test fixture for the client interpreter.
 
 This file is not imported by the tests: its text is sent to the sandbox as code, where ``lab`` and ``Rxy12`` exist.
-Each function writes one node's schedule the way tergite-autocalibration writes it: a loop over the sweep, a
-reset, the gates, the swept clock set before its pulse, the pulse, the analysis gates, a multiplexed readout.
-``spec`` is the node's sweep with every axis written out, as the test resolves it on the trusted side.
+Each function writes one node's schedule the way tergite-autocalibration writes it, in the names of
+qblox-scheduler 1.x: a loop over the sweep, a reset, the gates, the swept clock set before its pulse, the pulse,
+the analysis gates, a multiplexed readout. ``spec`` is the node's sweep with every axis written out, as the test
+resolves it on the trusted side.
 
-It is a fixture, not part of the client: the sandbox image holds no node recipe.
+Every acquisition carries its own ``coords``: the instrument's software keeps one value per (label, coords) and
+averages acquisitions that share them. The label of a ``Measure`` is the qubit's name.
+
+It is a fixture, not part of the client.
 """
 import json                                                                       # noqa: F401
 
 import numpy as np                                                                # noqa: F401
-from quantify_scheduler import Schedule
-from quantify_scheduler.enums import BinMode
-from quantify_scheduler.operations.gate_library import Measure, Reset, Rxy, X, X90
-from quantify_scheduler.operations.pulse_library import IdlePulse, SetClockFrequency, SoftSquarePulse, SquarePulse
-from quantify_scheduler.resources import ClockResource
+from qblox_scheduler import (ClockResource, IdlePulse, Measure, Reset, Rxy, Schedule, SetClockFrequency,
+                             SoftSquarePulse, SquarePulse, X, X90)
 
 POINT, GATE, RESET, READOUT = 250e-6, 40e-9, 200e-6, 2e-6
 DOWNCONVERT = 4.4e9
@@ -34,10 +35,7 @@ def _together(schedule, *operations):
 
 
 def _roles(cell):
-    control, target = lab.couplers[cell]                                          # noqa: F821
-    device.get_element(control).measure.acq_channel(0)                            # noqa: F821
-    device.get_element(target).measure.acq_channel(1)                             # noqa: F821
-    return control, target
+    return lab.couplers[cell]                                                     # noqa: F821
 
 
 def _point(schedule, qubits, used, period=POINT):
@@ -50,8 +48,8 @@ def _point(schedule, qubits, used, period=POINT):
 
 def _flux(schedule, cell, tone, amplitude, duration, sweep=True):
     if sweep:
-        schedule.add(SetClockFrequency(clock=f"{cell}.cz", clock_freq_new=DOWNCONVERT - tone))
-    schedule.add(SoftSquarePulse(duration=duration, amp=amplitude, port=f"{cell}:fl", clock=f"{cell}.cz"))
+        schedule.add(SetClockFrequency(clock=f"{cell}.cz", frequency=DOWNCONVERT - tone))
+    schedule.add(SoftSquarePulse(amplitude=amplitude, duration=duration, port=f"{cell}:fl", clock=f"{cell}.cz"))
 
 
 def spectroscopy(spec):
@@ -64,9 +62,10 @@ def spectroscopy(spec):
         schedule.add(Reset(control, target))
         if second:
             schedule.add(X(qubit))
-        schedule.add(SetClockFrequency(clock=clock, clock_freq_new=frequency))
-        schedule.add(SoftSquarePulse(duration=spec["duration"], amp=spec["amplitude"], port=f"{qubit}:mw", clock=clock))
-        schedule.add(Measure(control, target, acq_index=index, bin_mode=BinMode.AVERAGE))
+        schedule.add(SetClockFrequency(clock=clock, frequency=frequency))
+        schedule.add(SoftSquarePulse(amplitude=spec["amplitude"], duration=spec["duration"], port=f"{qubit}:mw",
+                                     clock=clock))
+        schedule.add(Measure(control, target, coords={"point": index}))
         schedule.add(IdlePulse(1e-6 - (GATE if second else 0.0)))
     return schedule, "spectroscopy", cell, spec.get("dc")
 
@@ -82,7 +81,7 @@ def cz_parametrization(spec):
             _point(schedule, (control, target), GATE + duration + READOUT)
             _together(schedule, X(control), X(target))
             _flux(schedule, cell, frequency, amplitude, duration)
-            schedule.add(Measure(control, target, acq_index=i*count + j, bin_mode=BinMode.AVERAGE))
+            schedule.add(Measure(control, target, coords={"point": i*count + j}))
     return schedule, "gates", cell, spec.get("dc")
 
 
@@ -97,7 +96,7 @@ def cz_chevron(spec):
             _point(schedule, (control, target), GATE + duration + READOUT)
             _together(schedule, X(control), X(target))
             _flux(schedule, cell, frequency, amplitude, duration)
-            schedule.add(Measure(control, target, acq_index=i*count + j, bin_mode=BinMode.AVERAGE))
+            schedule.add(Measure(control, target, coords={"point": i*count + j}))
     return schedule, "gates", cell, None
 
 
@@ -114,7 +113,7 @@ def cz_calibration(spec):
                 _together(schedule, *([X(control)] if on else []), X90(target))
                 _flux(schedule, cell, frequency, amplitude, duration)
                 _together(schedule, *([X(control)] if on else []), Rxy(90, phase, target))
-                schedule.add(Measure(control, target, acq_index=index, bin_mode=BinMode.AVERAGE))
+                schedule.add(Measure(control, target, coords={"point": index}))
                 index += 1
     return schedule, "gates", cell, None
 
@@ -133,7 +132,7 @@ def cz_local_phases(spec):
                 schedule.add(X90(qubit))
                 _flux(schedule, cell, spec["frequency"], spec["amplitude"] if on else 0.0, duration, sweep=False)
                 schedule.add(Rxy(90, phase, qubit))
-                schedule.add(Measure(control, target, acq_index=index, bin_mode=BinMode.AVERAGE))
+                schedule.add(Measure(control, target, coords={"point": index}))
                 index += 1
     return schedule, "gates", cell, None
 
@@ -147,7 +146,7 @@ def qubit_t1(spec):
         _together(schedule, X(control), X(target))
         if delay > 0:
             schedule.add(IdlePulse(delay))
-        schedule.add(Measure(control, target, acq_index=index, bin_mode=BinMode.AVERAGE))
+        schedule.add(Measure(control, target, coords={"point": index}))
     return schedule, "relaxation", cell, None
 
 
@@ -162,7 +161,7 @@ def qubit_ramsey(spec):
             if delay > 0:
                 schedule.add(IdlePulse(delay))
             schedule.add(Rxy(90, phase, qubit))
-            schedule.add(Measure(qubit, acq_index=index, bin_mode=BinMode.AVERAGE))
+            schedule.add(Measure(qubit, coords={"point": index}))
     return schedule, "gates", cell, None
 
 
@@ -176,28 +175,27 @@ def readout_calibration(spec):
             _together(schedule, X(control), X(target))
         if state == 2:
             _together(schedule, Rxy12(180, 0, control), Rxy12(180, 0, target))    # noqa: F821
-        schedule.add(Measure(control, target, acq_index=state, bin_mode=BinMode.AVERAGE))
+        schedule.add(Measure(control, target, coords={"state": state}))
     return schedule, "gates", cell, None
 
 
 def first_light(spec):
     qubit, transition, shots = spec["qubit"], spec["transition"], spec["shots"]
-    device.get_element(qubit).measure.acq_channel(0)                              # noqa: F821
     schedule = Schedule("first_light", repetitions=shots)
     index = 0
     for amplitude in spec["amplitudes"] or [None]:
         for frequency in spec["frequencies"]:
             if amplitude is None:
                 schedule.add(IdlePulse(20e-6 - READOUT))
-                schedule.add(SetClockFrequency(clock=f"{qubit}.ro", clock_freq_new=frequency))
+                schedule.add(SetClockFrequency(clock=f"{qubit}.ro", frequency=frequency))
             else:
                 clock = f"{qubit}.{transition[1:]}"
                 schedule.add(IdlePulse(20e-6 - READOUT - 6e-6 - (GATE if transition == "f12" else 0.0)))
                 if transition == "f12":
                     schedule.add(X(qubit))
-                schedule.add(SetClockFrequency(clock=clock, clock_freq_new=frequency))
-                schedule.add(SquarePulse(amp=amplitude, duration=6e-6, port=f"{qubit}:mw", clock=clock))
-            schedule.add(Measure(qubit, acq_index=index, bin_mode=BinMode.AVERAGE))
+                schedule.add(SetClockFrequency(clock=clock, frequency=frequency))
+                schedule.add(SquarePulse(amplitude=amplitude, duration=6e-6, port=f"{qubit}:mw", clock=clock))
+            schedule.add(Measure(qubit, coords={"point": index}))
             index += 1
     return schedule, "discovery", None, None
 
@@ -210,12 +208,15 @@ NODES = {"coupler_dc_spectroscopy": spectroscopy, "qubit_spectroscopy": spectros
 
 
 def run_node(text):
-    """Build, compile and run one node's schedule; print the acquired values as the instrument returned them."""
+    """Build, compile and run one node's schedule; print the acquired values as the instrument returned them:
+    per qubit in the order control, target (the lab's channels 0 and 1), each in the order of execution."""
     spec = json.loads(text)
     schedule, experiment, coupler, dc = NODES[spec["node"]](spec)
     result = lab.run(schedule, experiment, coupler=coupler, dc_currents=dc)       # noqa: F821
+    measured = lab.couplers[coupler] if coupler else (spec["qubit"],)             # noqa: F821
     out = []
     for dataset in result if isinstance(result, list) else [result]:
-        out.append({str(channel): [[float(v.real), float(v.imag)] for v in np.asarray(dataset[channel]).ravel()]
-                    for channel in sorted(dataset.data_vars)})
+        assert set(dataset.data_vars) == set(measured), list(dataset.data_vars)
+        out.append({str(channel): [[float(v.real), float(v.imag)] for v in np.asarray(dataset[qubit]).ravel()]
+                    for channel, qubit in enumerate(measured)})
     print(json.dumps(out))

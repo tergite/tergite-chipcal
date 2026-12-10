@@ -29,12 +29,22 @@ def _found(name):
         return problem
 
 
-def provider(name=None):
-    """The provider called ``name`` (any that works when None), or skip the test."""
+def provider(name=None, guidance="none"):
+    """The provider called ``name`` (any that works when None), or skip the test. With ``guidance`` "full" it
+    must also hold the reference material (``python -m chipcal.schedule.sandbox reference``)."""
     found = _found(name)
     if isinstance(found, Exception):
         pytest.skip(f"no {name or 'client'} sandbox on this machine: {found}")
+    try:
+        found.material(guidance)
+    except sandbox.SandboxUnavailable as problem:
+        pytest.skip(f"no reference material in the {found.name} sandbox on this machine: {problem}")
     return found
+
+
+def guided(name=None):
+    """A provider whose sandbox holds the reference material, for episodes at guidance "full"; or skip the test."""
+    return provider(name, "full")
 
 
 def run(box, session, code):
@@ -46,7 +56,7 @@ def run(box, session, code):
 
 
 def node_spec(lab, action, config):
-    """A node action of the JSON interface with every axis written out, for ``schedule_quantify_nodes.py``."""
+    """A node action of the JSON interface with every axis written out, for ``schedule_qblox_nodes.py``."""
     node, sw = action["node"], action.get("sweeps", {})
     spec = {"node": node, "shots": int(action.get("shots", 128))}
     if "qubit" in action:
@@ -92,5 +102,5 @@ def node_spec(lab, action, config):
 
 
 def node_call(spec) -> str:
-    """The code that runs one node's Quantify schedule in a sandbox that has executed the fixture file."""
+    """The code that runs one node's schedule in a sandbox that has executed the fixture file."""
     return f"run_node({json.dumps(json.dumps(spec))})"

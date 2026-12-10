@@ -1,0 +1,4 @@
+# qblox-applications holds the transmon element (BasicTransmonElement) that qblox-scheduler 1.x no longer ships.
+# It has no release on PyPI. This is the archive of one commit of its repository, checked by hash and installed
+# without its dependency list, which names its development tools (ruff, pyright, pytest, pre-commit).
+qblox-applications @ https://gitlab.com/qblox/packages/software/qblox-applications/-/archive/3e8089191371110a3a20bb4f69defe46734045d9/qblox-applications-3e8089191371110a3a20bb4f69defe46734045d9.tar.gz --hash=sha256:d27b92dd887486d74b9b690f98352c9e4af48d8c9ac71d0871de6e2c7cac74c7

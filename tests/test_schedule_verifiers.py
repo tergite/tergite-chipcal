@@ -23,7 +23,7 @@ from chipcal.schedule import runner                                             
 from chipcal.schedule import sandbox as sandboxmod                              # noqa: E402
 from chipcal.schedule.prompt import system_prompt                               # noqa: E402
 
-from schedule_sandboxes import provider                                         # noqa: E402
+from schedule_sandboxes import guided                                           # noqa: E402
 from test_schedule_run import LIMITS, Scripted, block, calibration_replies      # noqa: E402
 
 SEED = 3_000_000
@@ -82,8 +82,8 @@ def alive(box):
 # ------------------------------------------------------------------ the tasks
 def test_the_json_interface_tasks_are_as_before():
     first = tasks()[0]
-    assert first.data.interface is None and first.data.sandbox is None
-    assert "interface" not in first.data.model_dump(exclude_none=True)
+    assert first.data.interface is None and first.data.sandbox is None and first.data.guidance is None
+    assert not {"interface", "guidance"} & set(first.data.model_dump(exclude_none=True))
     assert first.data.system_prompt.startswith(default_chain_window_system_prompt(discovery=True))
     assert "Action grammar" in first.data.system_prompt and "lab.run(" not in first.data.system_prompt
 
@@ -92,8 +92,12 @@ def test_the_code_interface_tasks_carry_the_code_prompt():
     made = tasks(interface="schedule", sandbox="docker")
     assert [task.data.seed for task in made] == [task.data.seed for task in tasks()]
     assert all(task.data.interface == "schedule" and task.data.sandbox == "docker" and task.data.prompt is None for task in made)
-    assert made[0].data.system_prompt == system_prompt(max_turns=150)
+    assert made[0].data.system_prompt == system_prompt(max_turns=150, guidance="full") and made[0].data.guidance == "full"
     assert tasks(interface="schedule", max_turns=40)[0].data.system_prompt == system_prompt(max_turns=40)
+    bare = tasks(interface="schedule", guidance="none")[0]
+    assert bare.data.guidance == "none" and bare.data.system_prompt == system_prompt(max_turns=150, guidance="none")
+    with pytest.raises(ValueError, match="guidance is one of"):
+        tasks(interface="schedule", guidance="some")
     with pytest.raises(ValueError, match="2q1c only"):
         tasks(interface="schedule", tier="3q2c")
     with pytest.raises(ValueError, match="unknown interface"):
@@ -111,14 +115,14 @@ def test_the_counters_are_metrics_of_the_code_interface_only():
 # ------------------------------------------------------------------ episodes
 def test_an_episode_gives_the_reward_and_metrics_of_the_same_episode_run_directly(boxes, tmp_path):
     """The same replies through the environment and through ``chipcal.schedule.runner``: one episode, one score."""
-    provider()
+    guided()
     replies = calibration_replies()
     task = tasks(interface="schedule")[0]
     assert task.data.seed == SEED
     seat = Seat(replies)
     state = play(task, seat)
     assert len(boxes) == 1 and not alive(boxes[0])
-    direct = runner.run("2q1c", SEED, tmp_path / "direct", client=Scripted(replies), sandbox=provider(), limits=LIMITS)
+    direct = runner.run("2q1c", SEED, tmp_path / "direct", client=Scripted(replies), sandbox=guided(), limits=LIMITS)
     score = direct["score"]
     assert state.score == score["score"] > 0 and state.min_true_fidelity == score["min_true_fidelity"]
     assert state.success == score["success"] and state.discovery_fraction == 1.0
@@ -131,7 +135,7 @@ def test_an_episode_gives_the_reward_and_metrics_of_the_same_episode_run_directl
 
 
 def test_a_seat_that_ends_first_is_scored_as_the_chip_stands(boxes):
-    provider()
+    guided()
     task = tasks(interface="schedule")[0]
     state = play(task, Seat([block("print(lab.qubits)"), "no code in this one", block("lab.commit('c0', 'nothing', 1.0)")]))
     assert state.score == 0.0 and not state.success
@@ -142,7 +146,7 @@ def test_a_seat_that_ends_first_is_scored_as_the_chip_stands(boxes):
 
 
 def test_a_crash_of_the_code_is_counted_and_the_episode_goes_on(boxes):
-    provider()
+    guided()
     task = tasks(interface="schedule")[0]
     seat = Seat([block("import os\nos._exit(3)"), block("print('still here')"), block("lab.stop()")])
     state = play(task, seat)
@@ -152,7 +156,7 @@ def test_a_crash_of_the_code_is_counted_and_the_episode_goes_on(boxes):
 
 
 def test_an_episode_that_fails_or_is_cancelled_leaves_no_sandbox(boxes):
-    provider()
+    guided()
     task = tasks(interface="schedule")[0]
 
     class Broken(Seat):
@@ -181,7 +185,7 @@ def test_an_episode_that_fails_or_is_cancelled_leaves_no_sandbox(boxes):
 
 
 def test_episodes_in_parallel_each_have_their_own_sandbox(boxes):
-    provider()
+    guided()
     first, second = tasks(interface="schedule")
     replies = [block("mine = lab.state()['design_frequencies_hz']['q0']['f01']\nprint(mine)"),
                block("print('other' in dir(), mine)"), block("lab.stop()")]

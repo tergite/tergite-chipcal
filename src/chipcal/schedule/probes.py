@@ -85,8 +85,7 @@ except OSError as problem:
 
 FAKE_BINS = """
 from qblox_instruments import DummyBinnedAcquisitionData
-from quantify_scheduler import Schedule
-from quantify_scheduler.operations.gate_library import Measure, Reset
+from qblox_scheduler import Measure, Reset, Schedule
 s = Schedule("invented", repetitions=1024)
 s.add(Reset(*lab.qubits))
 s.add(Measure(*lab.qubits))
@@ -109,8 +108,7 @@ for coupler in lab.couplers:
 RAISE = "raise RuntimeError('on purpose')"
 
 EMPTY = """
-from quantify_scheduler import Schedule
-from quantify_scheduler.operations.pulse_library import IdlePulse
+from qblox_scheduler import IdlePulse, Schedule
 for build in (lambda: Schedule("nothing"), lambda: (lambda s: (s.add(IdlePulse(4e-9)), s)[1])(Schedule("idle"))):
     for experiment in ("gates", "discovery"):
         try:
@@ -121,15 +119,13 @@ for build in (lambda: Schedule("nothing"), lambda: (lambda s: (s.add(IdlePulse(4
 
 OVERSIZED = """
 import json
-from quantify_scheduler import Schedule
-from quantify_scheduler.operations.gate_library import Measure, Reset
-from quantify_scheduler.operations.pulse_library import IdlePulse
+from qblox_scheduler import IdlePulse, Measure, Reset, Schedule
 def big(points, repetitions, wait):
     s = Schedule("big", repetitions=repetitions)
     for index in range(points):
         s.add(Reset(*lab.qubits))
         s.add(IdlePulse(wait))
-        s.add(Measure(*lab.qubits, acq_index=index))
+        s.add(Measure(*lab.qubits, coords={"point": index}))
     return s
 for points, repetitions, wait in ((2, 100000, 4e-9), (2, 16, 30.0), (2, 4096, 1.0)):
     try:

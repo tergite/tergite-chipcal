@@ -28,8 +28,8 @@ conversation early; the chip is then scored as it stands.
 ## The code interface
 
 With `--env.taskset.interface schedule` (tier 2q1c) each reply of the model holds one fenced `python` block that
-builds quantify-scheduler schedules. The environment runs the code in a sandbox, simulates the compiled schedules
-and replies with what the code printed and one status line. The chips, the lab-time budget, the final benchmark,
+builds qblox-scheduler schedules (version 1.x, the successor of quantify-scheduler). The environment runs the code
+in a sandbox, simulates the compiled schedules and replies with what the code printed and one status line. The chips, the lab-time budget, the final benchmark,
 the reward and the metrics are the same; `parse_failure_rate` counts the replies that held no code. Three more
 metrics are recorded: `protocol_requests`, `rejected_requests` and `sandbox_failures` (counts per episode).
 
@@ -37,10 +37,16 @@ The sandbox runs on the machine that runs the environment, one per episode. That
 docker and the client's Python environment:
 
 ```bash
-python -m chipcal.schedule.sandbox setup          # for bubblewrap: the client's environment
-docker build -t chipcal-client:1 "$(python -c 'from chipcal.schedule.sandbox import CLIENT_DIR; print(CLIENT_DIR)')"   # for docker
-python -m chipcal.schedule.sandbox check          # says which one will be used
+python -m chipcal.schedule.sandbox setup          # for bubblewrap: the client's environment and the reference material
+docker build -t chipcal-client:2 "$(python -c 'from chipcal.schedule.sandbox import CLIENT_DIR; print(CLIENT_DIR)')"   # for docker
+python -m chipcal.schedule.sandbox check          # says which one will be used, and whether it has the reference material
 ```
+
+`--env.taskset.guidance` is `full` (the default) or `none`. At `full` the sandbox holds reference material for the
+model to read (worked examples, the scheduler's documentation, the public source of the tergite-autocalibration
+calibration suite) and the system prompt adds where it is, two worked examples and common mistakes; `none` is the
+bare interface. Both commands above download that material from its pinned public sources, so they need the
+network; the sandbox itself has none. Scores at the two levels are not comparable.
 
 No hosted sandbox is supported: the model's code must run with no network and without chipcal, which this
 environment can only arrange where it starts the sandbox itself. See

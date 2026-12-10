@@ -1,4 +1,4 @@
-"""The client: Quantify code compiled in the sandbox becomes the event list the environment executes.
+"""The client: qblox-scheduler code compiled in the sandbox becomes the event list the environment executes.
 
 These tests need the client's Python environment and a sandbox; they are skipped where there is none."""
 import json
@@ -17,15 +17,11 @@ from schedule_sandboxes import ROOMY, node_call, node_spec, provider, run
 from test_env import assert_no_hidden_values
 from test_schedule_executor import node_actions
 
-FIXTURE = (Path(__file__).parent / "schedule_quantify_nodes.py").read_text()
+FIXTURE = (Path(__file__).parent / "schedule_qblox_nodes.py").read_text()
 IMPORTS = """
 import numpy as np
-from quantify_scheduler import Schedule
-from quantify_scheduler.enums import BinMode
-from quantify_scheduler.operations.control_flow_library import LoopOperation
-from quantify_scheduler.operations.gate_library import Measure, Reset, Rxy, X, X90
-from quantify_scheduler.operations.pulse_library import IdlePulse, SetClockFrequency, SoftSquarePulse, SquarePulse
-from quantify_scheduler.resources import ClockResource
+from qblox_scheduler import (ClockResource, DType, IdlePulse, Measure, Reset, Rxy, Schedule, SetClockFrequency,
+                             SoftSquarePulse, SquarePulse, X, X90, arange, linspace)
 """
 
 
@@ -63,10 +59,11 @@ def _both(box, mine, twin, action, listing, request, config=None):
 
 @pytest.mark.parametrize("seed", [3_000_000, pytest.param(3_000_001, marks=pytest.mark.slow),
                                   pytest.param(3_000_002, marks=pytest.mark.slow)])
-def test_each_nodes_quantify_schedule_is_executed_like_its_hand_built_list(seed):
-    """The acceptance test of the client: a node's schedule, written with Quantify the way tergite-autocalibration
-    writes it and compiled by the real compiler in the sandbox, gives the bins, the lab time and the generator
-    state of the hand-built event list; and the dummy Cluster hands those bins back to the code."""
+def test_each_nodes_schedule_is_executed_like_its_hand_built_list(seed):
+    """The acceptance test of the client: a node's schedule, written with qblox-scheduler the way
+    tergite-autocalibration writes it and compiled by the real compiler in the sandbox, gives the bins, the lab
+    time and the generator state of the hand-built event list; and the dummy Cluster hands those bins back to the
+    code."""
     mine, twin = session("2q1c", seed), session("2q1c", seed)
     ce = mine.chain_env
     with Sandbox(provider(), ROOMY) as box:
@@ -130,10 +127,10 @@ def test_the_client_starts_from_what_the_reset_observation_shows():
         assert box.start(state)
         dump = run(box, current, """
 import json
-elements = {q: {"readout": device.get_element(q).clock_freqs.readout(), "f01": device.get_element(q).clock_freqs.f01(),
-                "f12": device.get_element(q).clock_freqs.f12()} for q in lab.qubits}
+elements = {q: {"readout": device.get_element(q).clock_freqs.readout, "f01": device.get_element(q).clock_freqs.f01,
+                "f12": device.get_element(q).clock_freqs.f12} for q in lab.qubits}
 print(json.dumps({"elements": elements, "hardware": lab.hardware_config(), "lo": lab.lo}))
-print(json.dumps(device.snapshot(), default=str))
+print(device.to_json())
 """)
     assert dump.status == "ok", dump.output
     first, snapshot = dump.output.strip().splitlines()
@@ -150,6 +147,8 @@ print(json.dumps(device.snapshot(), default=str))
 
 
 def test_single_shots_come_back_in_the_order_the_instrument_takes_them(prepared):
+    """``average_segment_repetitions=False`` keeps every repetition: the dataset names each value by its coords and
+    its repetition. A loop that only repeats is averaged by the instrument, once per repetition."""
     current, box = prepared
     out = run(box, current, """
 s = Schedule("shots", repetitions=16)
@@ -157,28 +156,131 @@ for i in range(3):
     s.add(Reset("q0", "q1"))
     if i:
         s.add(X("q0"))
-    s.add(Measure("q0", "q1", acq_index=i, bin_mode=BinMode.APPEND))
+    s.add(Measure("q0", "q1", coords={"state": i}, average_segment_repetitions=False))
 ds = lab.run(s, "gates", coupler="c0")
 bins = {(b[0], b[1]): np.array(b[2]) + 1j*np.array(b[3]) for b in lab.last_reply["bins"][0]}
-print({ch: ds[ch].dims for ch in ds.data_vars})
-print(max(float(np.abs(np.asarray(ds[ch])[:, i] - bins[int(ch), i]).max()) for ch in ds.data_vars for i in range(3)))
+print(sorted(ds.data_vars), ds["q0"].shape, sorted(map(str, ds["q0"].coords)))
+worst = 0.0
+for channel, qubit in enumerate(("q0", "q1")):
+    a = ds[qubit]
+    for k in range(a.size):
+        worst = max(worst, abs(complex(a.values[k]) - bins[channel, int(a["state"][k])][int(a["repetition"][k])]))
+print(worst)
 
-inner = Schedule("inner")
-inner.add(Reset("q0", "q1"))
-inner.add(X("q1"))
-inner.add(Measure("q0", "q1", acq_index=0, bin_mode=BinMode.APPEND))
-s = Schedule("loop", repetitions=1)
-s.add(LoopOperation(body=inner, repetitions=32))
+s = Schedule("loop", repetitions=4)
+with s.repeat(8):
+    s.add(Reset("q0", "q1"))
+    s.add(X("q1"))
+    s.add(Measure("q0", "q1", average_segment_repetitions=False))
 ds = lab.run(s, "gates", coupler="c0")
 bins = {(b[0], b[1]): np.array(b[2]) + 1j*np.array(b[3]) for b in lab.last_reply["bins"][0]}
-print({ch: ds[ch].shape for ch in ds.data_vars})
-print(max(float(np.abs(np.asarray(ds[ch]).ravel() - bins[int(ch), 0]).max()) for ch in ds.data_vars))
+print({key: value.shape for key, value in bins.items()}, ds["q0"].shape, ds["q0"]["repetition"].values.tolist())
+print(max(float(np.abs(ds[q].values - bins[c, 0].reshape(4, 8).mean(axis=1)).max()) for c, q in enumerate(("q0", "q1"))))
+document, _ = lab.events(s, "gates", coupler="c0")
+print([event["op"] for event in document["events"]], document["repetitions"], document["events"][0]["repetitions"])
 """)
     assert out.status == "ok", out.output
-    dims, worst, shapes, worst_loop = out.output.strip().splitlines()
-    assert "repetition" in dims and "acq_index_0" in dims
+    shown, worst, shapes, worst_loop, events = out.output.strip().splitlines()
+    assert shown.startswith("['q0', 'q1'] (48,)") and "'repetition'" in shown and "'state'" in shown
     assert float(worst) < 1e-8 and float(worst_loop) < 1e-8
-    assert "(1, 32)" in shapes
+    assert shapes == "{(0, 0): (32,), (1, 0): (32,)} (4,) [0, 1, 2, 3]"
+    assert events == "['loop'] 4 8"
+
+
+def test_a_real_time_loop_is_the_sweep_written_out(prepared):
+    """``with schedule.loop(...)`` is how qblox-scheduler 1.x sweeps. The lab gets the same event list as for the
+    same sweep written as a Python loop, nested loops included, and the dataset carries the swept values."""
+    current, box = prepared
+    out = run(box, current, """
+import json
+
+def grid(looped):
+    s = Schedule("grid", repetitions=32)
+    s.add_resource(ClockResource(name="c0.cz", freq=3.9e9))
+
+    def point(f, a, p):
+        s.add(Reset("q0", "q1"))
+        s.add(X("q0"))
+        s.add(SetClockFrequency(clock="c0.cz", frequency=f))
+        s.add(SoftSquarePulse(amplitude=a, duration=200e-9, port="c0:fl", clock="c0.cz"))
+        s.add(Rxy(90, p, "q1"))
+        s.add(Measure("q0", "q1", coords={"frequency": f, "amplitude": a, "phase": p}))
+    if looped:
+        with s.loop(linspace(3.9e9, 3.91e9, 4, dtype=DType.FREQUENCY)) as f:
+            with s.loop(linspace(0.05, 0.2, 3, dtype=DType.AMPLITUDE), linspace(0, 180, 3, dtype=DType.PHASE)) as (a, p):
+                point(f, a, p)
+    else:
+        for f in np.linspace(3.9e9, 3.91e9, 4):
+            for a, p in zip(np.linspace(0.05, 0.2, 3), np.linspace(0, 180, 3)):
+                point(float(f), float(a), float(p))
+    return s
+
+written, _ = lab.events(grid(False), "gates", coupler="c0")
+looped, _ = lab.events(grid(True), "gates", coupler="c0")
+print(json.dumps(written, sort_keys=True) == json.dumps(looped, sort_keys=True), len(looped["events"]))
+ds = lab.run(grid(True), "gates", coupler="c0")
+bins = {(b[0], b[1]): complex(b[2], b[3]) for b in lab.last_reply["bins"][0]}
+print(max(abs(complex(ds[q].values[k]) - bins[c, k]) for c, q in enumerate(("q0", "q1")) for k in range(12)))
+print(np.allclose(ds["q0"]["frequency"].values, np.repeat(np.linspace(3.9e9, 3.91e9, 4), 3)),
+      np.allclose(ds["q1"]["amplitude"].values, np.tile(np.linspace(0.05, 0.2, 3), 4)),
+      np.allclose(ds["q1"]["phase"].values, np.tile(np.linspace(0, 180, 3), 4)))
+""")
+    assert out.status == "ok", out.output
+    same, worst, coords = out.output.strip().splitlines()
+    assert same.split()[0] == "True" and int(same.split()[1]) > 100
+    assert float(worst) < 1e-8 and coords == "True True True"
+
+
+def test_the_client_refuses_what_the_instrument_software_would_read_differently(prepared):
+    """Where qblox-scheduler would hand back something other than what the code asks for, the client stops with
+    the reason before the lab is asked: acquisitions it would average into one value, repetitions it would drop,
+    arguments it would ignore, and gate pulses the lab does not play."""
+    current, box = prepared
+    before = current.counters["requests"]
+
+    def refused(body, experiment="gates"):
+        out = run(box, current, f"s = Schedule('s', repetitions=32)\n{body}\nlab.run(s, {experiment!r}, coupler='c0')")
+        assert out.status == "error" and "chiplab.LabError" in out.output, out.output
+        return out.output
+
+    unnamed = refused("""
+s.add_resource(ClockResource(name="c0.cz", freq=3.9e9))
+with s.loop(linspace(3.9e9, 3.91e9, 5, dtype=DType.FREQUENCY)) as f:
+    s.add(Reset("q0", "q1"))
+    s.add(SetClockFrequency(clock="c0.cz", frequency=f))
+    s.add(SoftSquarePulse(amplitude=0.1, duration=200e-9, port="c0:fl", clock="c0.cz"))
+    s.add(Measure("q0", "q1"))""")
+    assert "have the same coords {}" in unnamed and "coords={'frequency': f}" in unnamed
+    twice = refused("""
+for i in range(2):
+    s.add(Reset("q0", "q1"))
+    s.add(Measure("q0", "q1", coords={"point": 0}))""")
+    assert "have the same coords {'point': 0}" in twice
+    cut = refused("""
+s.add(Reset("q0", "q1"))
+s.add(Measure("q0", "q1", coords={"k": 0}))
+s.add(Reset("q0", "q1"), rel_time=None)
+s.add(Measure("q0", "q1", coords={"k": 1}))""")
+    assert "32 repetitions but they do not reach the instrument" in cut and "rel_time=None" in cut
+    old = refused("""
+s.add(Reset("q0", "q1"))
+s.add(Measure("q0", "q1", acq_index=0))""")
+    assert "measure on q0 does not take acq_index" in old and "coords={'point': k}" in old
+    mode = refused("""
+s.add(Reset("q0", "q1"))
+s.add(Measure("q0", "q1", bin_mode="append"))""")
+    assert "does not take bin_mode" in mode and "average_segment_repetitions=False" in mode
+    weak = refused("""
+s.add(Reset("q0", "q1"))
+s.add(X("q0", amp180=0.3))
+s.add(Measure("q0", "q1"))""")
+    assert "a gate on q0 with {'amp180': 0.3}" in weak and "Rxy(theta, phi, qubit)" in weak
+    tone = refused("""
+s.add(Reset("q0", "q1"))
+s.add(SoftSquarePulse(amplitude=0.1, duration=200e-9, port="q0:mw", clock="q0.01", frequency=4.19e9))
+s.add(Measure("q0", "q1"))""", "spectroscopy")
+    assert "the frequency= argument of a pulse is not available" in tone and "SetClockFrequency" in tone
+    assert current.counters["requests"] == before
 
 
 def test_the_client_sends_nothing_it_cannot_express(prepared):
@@ -186,7 +288,7 @@ def test_the_client_sends_nothing_it_cannot_express(prepared):
     current, box = prepared
     before = current.counters["requests"]
     trace = run(box, current, """
-from quantify_scheduler.operations.acquisition_library import Trace
+from qblox_scheduler import Trace
 s = Schedule("trace", repetitions=1)
 s.add(Reset("q0"))
 s.add(Trace(duration=1e-6, port="q0:res", clock="q0.ro"))
@@ -199,21 +301,21 @@ lab.run(s, "gates", coupler="c0")
 
 
 def test_the_instrument_stack_refuses_what_the_instrument_would(prepared):
-    """An amplitude above the output range does not compile, and an NCO frequency out of range does not load."""
+    """An amplitude above the output range and an NCO frequency out of range do not compile."""
     current, box = prepared
     before = current.counters["requests"]
     template = """
 s = Schedule("pulse", repetitions=64)
 s.add_resource(ClockResource(name="c0.cz", freq={clock}))
 s.add(Reset("q0", "q1"))
-s.add(SoftSquarePulse(duration=100e-9, amp={amp}, port="c0:fl", clock="c0.cz"))
+s.add(SoftSquarePulse(amplitude={amp}, duration=100e-9, port="c0:fl", clock="c0.cz"))
 s.add(Measure("q0", "q1"))
 lab.run(s, "gates", coupler="c0")
 """
     loud = run(box, current, template.format(clock=4.0e9, amp=1.5))
-    assert loud.status == "error" and "awg_gain_0" in loud.output
+    assert loud.status == "error" and "Waveform amplitude exceeds maximum of 1" in loud.output
     far = run(box, current, template.format(clock=3.2e9, amp=0.2))
-    assert far.status == "error" and "nco_freq" in far.output
+    assert far.status == "error" and "outside the allowed NCO range of -500 MHz to 500 MHz" in far.output
     assert current.counters["requests"] == before
     fine = run(box, current, template.format(clock=4.0e9, amp=0.2) + "print(lab.last_reply['ok'])")
     assert fine.status == "ok" and fine.output.strip() == "True"
@@ -257,49 +359,77 @@ except KeyError:
     assert hidden.status == "error" and "KeyError" not in hidden.output and "ValueError: alone" in hidden.output
 
 
-def test_the_pinned_compiler_refuses_a_long_schedule_and_says_how_to_go_on(prepared):
-    """quantify-scheduler 0.21.2 checks the 4 ns grid on a schedule's duration times its repetitions, where
-    rounding has grown past its tolerance for a long sweep. The lab leaves the compiler as it is: the code sees
-    the library's own message, and the library's own remedy works."""
-    current, box = prepared
-    before = current.counters["requests"]
-    sweep = IMPORTS + """
+SWEEP = """
 def sweep(points, repetitions):
     s = Schedule("sweep", repetitions=repetitions)
     s.add_resource(ClockResource(name="c0.cz", freq=3.9e9))
     for i in range(points):
         s.add(Reset("q0", "q1"))
         s.add(X("q0"))
-        s.add(SetClockFrequency(clock="c0.cz", clock_freq_new=3.9e9 + 1e5*i))
-        s.add(SoftSquarePulse(amp=0.1, duration=200e-9, port="c0:fl", clock="c0.cz"))
-        s.add(Measure("q0", "q1", acq_index=i))
+        s.add(SetClockFrequency(clock="c0.cz", frequency=3.9e9 + 1e5*i))
+        s.add(SoftSquarePulse(amplitude=0.1, duration=200e-9, port="c0:fl", clock="c0.cz"))
+        s.add(Measure("q0", "q1", coords={"point": i}))
     return s
 """
-    assert run(box, current, sweep + "lab.compile(sweep(200, 64))\nprint('compiled')").output.strip() == "compiled"
-    long = run(box, current, "lab.compile(sweep(200, 4096))")
-    assert long.status == "error" and "NcoOperationTimingError" in long.output
-    assert "GRID_TIME_TOLERANCE_TIME" in long.output                     # the library's hint, from the first exception
-    eased = run(box, current, """
-import quantify_scheduler.backends.qblox.constants as constants
-constants.GRID_TIME_TOLERANCE_TIME = 1.1e-2
-lab.compile(sweep(200, 4096))
-print("compiled")
-constants.GRID_TIME_TOLERANCE_TIME = 1.1e-3
-""")
-    assert eased.status == "ok" and eased.output.strip() == "compiled"
+
+
+def test_a_long_sweep_compiles_at_every_number_of_repetitions(prepared):
+    """quantify-scheduler 0.21.2 refused a long sweep at many repetitions (it checked the 4 ns grid on the
+    schedule's duration times its repetitions, where rounding had grown past its tolerance). The pinned
+    qblox-scheduler compiles it."""
+    current, box = prepared
+    before = current.counters["requests"]
+    out = run(box, current, SWEEP + "for n in (64, 4096):\n    lab.compile(sweep(200, n))\nprint('compiled')")
+    assert out.status == "ok" and out.output.strip() == "compiled", out.output
     assert current.counters["requests"] == before                        # compiling costs nothing
 
 
+def test_a_sweep_too_long_for_a_sequencer_is_refused_with_the_remedy_that_works_here(prepared):
+    """A sweep written out point by point adds about ten instructions per point to the instrument program, and a
+    sequencer holds 12288. The library's error suggests rel_time=None, which cuts the schedule into parts and is
+    refused in this lab; the client passes the error on with what does work, the same sweep as a real-time loop,
+    which is a short program at any number of points."""
+    current, box = prepared
+    before = current.counters["requests"]
+    out = run(box, current, SWEEP + "lab.compile(sweep(1100, 16))")
+    assert out.status == "error" and "exceeds the maximum supported number of instructions" in out.output, out.output
+    assert "chiplab.LabError" in out.output and "real-time loop" in out.output
+    assert "rel_time=None, which the message above suggests, is not available" in out.output
+    out = run(box, current, SWEEP + "lab.run(sweep(1100, 16), 'gates', coupler='c0')")
+    assert out.status == "error" and "chiplab.LabError" in out.output and "real-time loop" in out.output
+    loop = """
+s = Schedule("sweep", repetitions=16)
+s.add_resource(ClockResource(name="c0.cz", freq=3.9e9))
+with s.loop(linspace(3.9e9, 3.9e9 + 1e5*1099, 1100, dtype=DType.FREQUENCY)) as f:
+    s.add(Reset("q0", "q1"))
+    s.add(X("q0"))
+    s.add(SetClockFrequency(clock="c0.cz", frequency=f))
+    s.add(SoftSquarePulse(amplitude=0.1, duration=200e-9, port="c0:fl", clock="c0.cz"))
+    s.add(Measure("q0", "q1", coords={"frequency": f}))
+document, compiled = lab.events(s, "gates", coupler="c0")
+written, _ = lab.events(sweep(200, 16), "gates", coupler="c0")
+print(sum(event["op"] == "acquire" for event in document["events"]), document["events"][:1200] == written["events"][:1200])
+"""
+    out = run(box, current, loop)
+    assert out.status == "ok" and out.output.strip() == "2200 True", out.output
+    assert current.counters["requests"] == before
+
+
 def test_the_client_extra_pins_what_the_sandbox_installs():
-    """One pin list in two places: the ``client`` extra and the requirements file the sandbox is built from."""
+    """One pin list in two places: the ``client`` extra and the requirements files the sandbox is built from.
+    The transmon element (qblox-applications) has no release on PyPI: the sandbox installs one commit of it from
+    an archive with a known hash, which package metadata cannot name, so the extra lists the released pins."""
     import re
 
     from chipcal.schedule.sandbox import pins
     project = (Path(__file__).parents[1] / "pyproject.toml").read_text()
     extra = re.search(r"^client = \[(.*?)\]", project, re.DOTALL | re.MULTILINE).group(1)
     listed = dict(re.findall(r'"([A-Za-z0-9_.-]+)==([A-Za-z0-9_.-]+)"', extra))
-    assert listed == pins()
-    assert listed["quantify-scheduler"] == "0.21.2" and listed["qblox-instruments"] == "0.14.2"
+    installed = pins()
+    commit = installed.pop("qblox-applications")
+    assert listed == installed
+    assert listed["qblox-scheduler"] == "1.1.1" and listed["qblox-instruments"] == "1.1.1"
+    assert re.fullmatch(r"[0-9a-f]{40}", commit)
 
 
 def test_the_client_knows_the_labs_request_size():
