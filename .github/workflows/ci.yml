@@ -31,6 +31,22 @@ jobs:
       - run: OMP_NUM_THREADS=1 pytest -q -m "not slow"
       - run: python -m chipcal.splits verify data/v0.1
 
+  # The code interface's tests that need a sandbox are skipped in `tests`, which has none. Docker here, because
+  # bubblewrap needs unprivileged user namespaces and GitHub's runners restrict them.
+  sandbox:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[test]"
+      - run: docker build -t chipcal-client:1 src/chipcal/schedule/client
+      - run: CHIPCAL_SANDBOX=docker python -m chipcal.schedule.sandbox check
+      - run: >
+          CHIPCAL_SANDBOX=docker OMP_NUM_THREADS=1 pytest -q -m "not slow" -rs
+          tests/test_schedule_sandbox.py tests/test_schedule_client.py tests/test_schedule_run.py
+
   secrets:
     runs-on: ubuntu-latest
     steps:
