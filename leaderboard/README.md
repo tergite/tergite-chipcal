@@ -69,13 +69,18 @@ The folder holds `requests.jsonl.gz` in place of `actions.jsonl`: for every epis
 environment executed (the event list of each schedule, each commit, benchmark and stop). `verify` replays those
 requests on the chips and compares the scores. It starts no sandbox and runs no submitted code, so an entry
 cannot ask the verifier to execute anything. The same rules apply: only what the environment shows the agent, the
-frozen chips, the standard settings (the tier's reply cap, the standard sandbox limits). The board lists such an
-entry with "code interface" in its track column; it is ranked with the others, on the same score.
+frozen chips, the standard settings (the tier's reply cap, the standard sandbox limits).
 
 The code interface has two levels of guidance (`--guidance` of `scripts/evaluate.py`): `full`, the default, gives the
 model reference material in its sandbox (the scheduler's documentation, the public source of a calibration suite,
 worked examples) and the guidance sections of the prompt; `none` is the bare interface. An entry is run at one
 level; `new` takes it from the episodes and writes it to `meta.json`.
+
+Entries of the code interface have a board of their own: a section "code interface" per tier in
+[LEADERBOARD.md](../LEADERBOARD.md) and a chart of their own (`docs/leaderboard-2q1c-code-*.svg`). The chips and the
+score are those of the other entries; the task is not, so the two kinds of entry are not ranked together. The
+board shows each entry's level of guidance and, per reply, how often its code failed, held no code or was refused
+a request by the lab.
 
 ## For maintainers: publishing a model entry
 

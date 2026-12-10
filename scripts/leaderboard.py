@@ -15,7 +15,9 @@ recorded scores. See leaderboard/README.md for the rules.
 A model entry of the code interface ("interface": "schedule" in meta.json) holds requests.jsonl.gz in place of
 actions.jsonl: for every episode the protocol requests the environment executed, an event list for each schedule.
 verify replays those requests and nothing else; the code the model wrote is never run. Such an entry states the
-level of guidance its episodes ran at ("guidance": "full" or "none"; chipcal.schedule.prompt).
+level of guidance its episodes ran at ("guidance": "full" or "none"; chipcal.schedule.prompt). Entries of the code
+interface have a board of their own, a section of LEADERBOARD.md per tier, and a chart of their own: the chips and
+the score are those of the other entries, the task is not, so the two are not ranked together.
 """
 from __future__ import annotations
 
@@ -159,6 +161,8 @@ def summary(meta: dict, rows: list[dict]) -> dict:
             "rate_lo": rate_lo, "rate_hi": rate_hi,
             "invalid": sum(r["n_invalid_actions"] or 0 for r in rows) / turns,
             "parse": sum(r.get("parse_failures", 0) for r in rows) / turns,
+            # Code interface: the replies whose code stopped with an error, ran out of its limits or lost its sandbox.
+            "code_errors": (sum(r["code_errors"] for r in rows) / turns if all("code_errors" in r for r in rows) else None),
             "complete": set(per_chip) == {c["seed"] for c in splits.benchmark(tier)}}
 
 
@@ -218,6 +222,50 @@ def load_entries() -> list[tuple[dict, dict, str]]:
     return entries
 
 
+def interface_of(meta: dict) -> str:
+    """The interface an entry ran on: "json" (calibration nodes as JSON actions) unless its meta.json says otherwise."""
+    return meta.get("interface", "json")
+
+
+def code_board(tier: str, entries: list[tuple[dict, dict, str]]) -> list[str]:
+    """The lines of a tier's board of the code interface; none when it has no entry."""
+    if not entries:
+        return []
+    chips = splits.benchmark(tier)
+    ceilings = [min(c["ceiling"]) for c in chips]
+    header = ["| # | Entry | Guidance | Chips × samples | Calibrated (every final F ≥ 0.95), 95 % CI "
+              "| Min final-RB F, mean (95 % CI) | Score / ceiling | Code failed / reply | No code / reply "
+              "| Refused requests / reply | Evidence | Date |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+
+    def row(rank, meta, s, path):
+        name = f"[{meta['name']}]({path})"
+        if meta.get("caveat"):
+            name += f" ({meta['caveat']})"
+        norm = f"{s['normalized']:.3f}" if s["normalized"] is not None else "–"
+        failed = f"{s['code_errors']:.3f}" if s["code_errors"] is not None else "–"
+        return (f"| {rank} | {name} | {meta['guidance']} | {s['chips']} × {s['samples']} "
+                f"| **{s['calibrated']} / {s['episodes']}** ({100 * s['rate_lo']:.0f}–{100 * s['rate_hi']:.0f} %) "
+                f"| {s['mean']:.3f} ({s['lo']:.3f}–{s['hi']:.3f}) | {norm} "
+                f"| {failed} | {s['parse']:.3f} | {s['invalid']:.3f} | schedules, replayable | {meta['date']} |")
+
+    complete = sorted((e for e in entries if e[1]["complete"]), key=rank_key)
+    partial = sorted((e for e in entries if not e[1]["complete"]), key=rank_key)
+    lines = [f"## {tier}, code interface ({len(chips)} frozen chips, benchmark {splits.VERSION})", "",
+             "The same chips and the same score, another task: the model writes qblox-scheduler code, a sandbox compiles",
+             "it and the simulator plays it ([docs/schedule-protocol.md](docs/schedule-protocol.md)); no calibration node",
+             "is given. Guidance **full**: reference material to read in the sandbox and guidance in the prompt;",
+             "**none**: the bare interface. These entries are ranked among themselves.", "", *header]
+    lines += [row(i + 1, *e) for i, e in enumerate(complete)]
+    lines += [f"| – | *Physics ceiling (privileged oracle, a lower bound)* | – | {len(chips)} | *{len(chips)} / {len(chips)}* "
+              f"| *median {np.median(ceilings):.3f} ({min(ceilings):.3f}–{max(ceilings):.3f})* | *1* | – | – | – | – | – |", ""]
+    if partial:
+        lines += ["Partial entries (not every frozen chip; not ranked):", "", *header]
+        lines += [row("–", *e) for e in partial]
+        lines += [""]
+    return lines
+
+
 def render() -> str:
     entries = load_entries()
     lines = ["# Leaderboard", "",
@@ -236,17 +284,15 @@ def render() -> str:
             if meta.get("caveat"):
                 name += f" ({meta['caveat']})"
             evidence = "actions, replayable" if meta["kind"] == "model" else f"code: `{meta['policy']}`"
-            if meta.get("interface") == "schedule":
-                evidence = "schedules, replayable"
             parse = f"{s['parse']:.3f}" if meta["kind"] == "model" else "–"
             norm = f"{s['normalized']:.3f}" if s["normalized"] is not None else "–"
-            track = meta["track"] + (", code interface" if meta.get("interface") == "schedule" else "")
+            track = meta["track"]
             return (f"| {rank} | {name} | {track} | {s['chips']} × {s['samples']} "
                     f"| **{s['calibrated']} / {s['episodes']}** ({100 * s['rate_lo']:.0f}–{100 * s['rate_hi']:.0f} %) "
                     f"| {s['mean']:.3f} ({s['lo']:.3f}–{s['hi']:.3f}) | {norm} "
                     f"| {s['invalid']:.3f} | {parse} | {evidence} | {meta['date']} |")
 
-        tier_entries = [(m, s, p) for m, s, p in entries if m["tier"] == tier]
+        tier_entries = [(m, s, p) for m, s, p in entries if m["tier"] == tier and interface_of(m) == "json"]
         complete = sorted((e for e in tier_entries if e[1]["complete"]), key=rank_key)
         partial = sorted((e for e in tier_entries if not e[1]["complete"]), key=rank_key)
         lines += [f"## {tier} ({len(chips)} frozen chips, benchmark {splits.VERSION})", "", *header]
@@ -257,6 +303,7 @@ def render() -> str:
             lines += ["Partial entries (not every frozen chip; not ranked):", "", *header]
             lines += [row("–", *e) for e in partial]
             lines += [""]
+        lines += code_board(tier, [e for e in entries if e[0]["tier"] == tier and interface_of(e[0]) == "schedule"])
     lines += ["Ranked by calibration rate (the fraction of chips whose every final gate reaches F ≥ 0.95), then by the "
               "mean score. Rates carry 95 % Wilson intervals, means 95 % bootstrap intervals.", "",
               "Tracks: " + "; ".join(f"**{k}**: {v}" for k, v in TRACKS.items()) + ".", ""]
@@ -274,8 +321,8 @@ THEMES = {
 FONT = "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif"
 
 
-def plot_path(tier: str, theme: str) -> Path:
-    return ROOT / "docs" / f"leaderboard-{tier}-{theme}.svg"
+def plot_path(tier: str, theme: str, interface: str = "json") -> Path:
+    return ROOT / "docs" / f"leaderboard-{tier}{'-code' if interface == 'schedule' else ''}-{theme}.svg"
 
 
 def _text_width(text: str, size: float) -> float:
@@ -288,20 +335,22 @@ def _esc(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def plot(tier: str, entries: list[tuple[dict, dict, str]], theme: str) -> str:
-    """The tier's board as a static SVG: every entry's calibration rate with its 95 % CI, beside the physics ceiling
-    (every frozen chip admits a calibrated gate)."""
+def plot(tier: str, entries: list[tuple[dict, dict, str]], theme: str, interface: str = "json") -> str:
+    """The tier's board of one interface as a static SVG: every entry's calibration rate with its 95 % CI, beside the
+    physics ceiling (every frozen chip admits a calibrated gate)."""
     c = THEMES[theme]
     chips = splits.benchmark(tier)
     ceilings = [min(ch["ceiling"]) for ch in chips]
-    tier_entries = sorted((e for e in entries if e[0]["tier"] == tier), key=rank_key)
+    tier_entries = sorted((e for e in entries if e[0]["tier"] == tier and interface_of(e[0]) == interface), key=rank_key)
+    code = interface == "schedule"
     rows = [{"name": "Physics ceiling (privileged oracle)",
              "sub": f"{len(chips)} chips · every chip admits F ≥ {min(ceilings):.3f}, a lower bound",
              "mean": 1.0, "lo": 1.0, "hi": 1.0, "kind": "ceiling",
              "value": "100 %", "note": f"median ceiling F {np.median(ceilings):.3f}"}]
     for meta, s, _ in tier_entries:
         scope = f"{s['chips']} chips" if s["complete"] else f"{s['chips']} of {len(chips)} chips, partial"
-        rows.append({"name": meta["name"], "sub": f"{scope} · {meta['track']}", "mean": s["rate"], "lo": s["rate_lo"],
+        label = f"{meta['guidance']} guidance" if code else meta["track"]
+        rows.append({"name": meta["name"], "sub": f"{scope} · {label}", "mean": s["rate"], "lo": s["rate_lo"],
                      "hi": s["rate_hi"], "kind": meta["kind"], "value": f"{100 * s['rate']:.0f} %",
                      "note": f"mean F {s['mean']:.3f}", "caveat": meta.get("caveat")})
 
@@ -319,14 +368,16 @@ def plot(tier: str, entries: list[tuple[dict, dict, str]], theme: str) -> str:
 
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height:.0f}" '
            f'viewBox="0 0 {width} {height:.0f}" font-family="{FONT}" role="img" '
-           f'aria-label="tergite-chipcal {tier} leaderboard: calibration rate with 95 % confidence interval per entry">']
+           f'aria-label="tergite-chipcal {tier} leaderboard{", code interface" if code else ""}: calibration rate with '
+           f'95 % confidence interval per entry">']
     out.append(f'<text x="{pad}" y="26" font-size="15" font-weight="600" fill="{c["primary"]}">'
-               f'tergite-chipcal leaderboard · {tier}</text>')
+               f'tergite-chipcal leaderboard · {tier}{" · code interface" if code else ""}</text>')
     out.append(f'<text x="{pad}" y="46" font-size="12" fill="{c["secondary"]}">Chips calibrated: every final CZ '
                f'reaches RB fidelity ≥ 0.95, with 95 % CI. Higher is better.</text>')
     # Legend: model vs code baseline vs ceiling, marks beside text-coloured labels.
     lx = pad
-    for kind, label in (("model", "language model"), ("baseline", "code baseline"), ("ceiling", "physics ceiling")):
+    kinds = (("model", "language model"), ("baseline", "code baseline"), ("ceiling", "physics ceiling"))
+    for kind, label in (kinds[::2] if code else kinds):                # the code interface has no code baseline
         cy = 70
         if kind == "ceiling":
             out.append(f'<rect x="{lx}" y="{cy - 5}" width="18" height="10" rx="2" fill="{c["band"]}" fill-opacity="{c["band_opacity"]}"/>')
@@ -389,9 +440,10 @@ def outputs() -> dict[Path, str]:
     entries = load_entries()
     files = {BOARD: render() + "\n"}
     for tier in PLOT_TIERS:
-        if any(m["tier"] == tier for m, _, _ in entries):
-            for theme in THEMES:
-                files[plot_path(tier, theme)] = plot(tier, entries, theme)
+        for interface in INTERFACES:
+            if any(m["tier"] == tier and interface_of(m) == interface for m, _, _ in entries):
+                for theme in THEMES:
+                    files[plot_path(tier, theme, interface)] = plot(tier, entries, theme, interface)
     return files
 
 

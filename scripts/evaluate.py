@@ -68,6 +68,7 @@ def run_one(job: dict) -> dict:
         score = transcript["score"]
         statuses = [t["status"] for t in transcript["turns"]]
         extra.update(interface="schedule", guidance=job.get("guidance", "full"), parse_failures=statuses.count("no_code"),
+                     code_errors=sum(status not in ("ok", "no_code") for status in statuses),
                      **{k: score.get(k) for k in SCHEDULE_FIELDS})
     elif policy == "model":
         import tempfile

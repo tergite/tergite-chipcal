@@ -430,7 +430,9 @@ them again from a request log, the same bytes; `--no-save-measurements` of `scri
 
 A leaderboard entry of this track is a model entry with `"interface": "schedule"` in `meta.json`; it holds
 `requests.jsonl.gz` in place of `actions.jsonl`, and `python scripts/leaderboard.py verify` replays the stored
-requests and nothing else ([leaderboard/README.md](../leaderboard/README.md)).
+requests and nothing else ([leaderboard/README.md](../leaderboard/README.md)). The entries of this track have a
+board of their own in [LEADERBOARD.md](../LEADERBOARD.md): the chips and the score are the JSON interface's, the
+task is not, so the two are not ranked together.
 
 The file grows with the sweeps. A scripted episode of 75 turns and 149 requests is 41 MB of JSON, 3.3 MB
 compressed, and its largest turn is 5.9 MB.
