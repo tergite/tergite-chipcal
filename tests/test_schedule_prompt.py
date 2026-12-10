@@ -2,6 +2,7 @@
 import json
 
 from chipcal.envs.chain_agent_env import default_chain_window_system_prompt
+from chipcal.schedule import events as ev
 from chipcal.schedule.prompt import first_message, system_prompt
 from chipcal.schedule.sandbox import Limits
 
@@ -33,7 +34,8 @@ def test_the_prompt_states_the_limits_the_code_meets():
     limits = Limits(cpu_s=33, wall_s=77, memory_bytes=3 << 30, output_chars=1234)
     prompt = system_prompt(max_turns=40, limits=limits, code_chars=999)
     for text in ("at most 40 replies", "33 s of CPU time", "77 s of wall time", "3 GiB", "at most 1234 characters",
-                 "at most 999 characters", "at most 32 lab requests (160 in the episode)"):
+                 "at most 999 characters", "at most 32 lab requests (160 in the episode)",
+                 f"at most {ev.CAPS.shot_bins} values per request come back shot by shot"):
         assert text in prompt, text
 
 
