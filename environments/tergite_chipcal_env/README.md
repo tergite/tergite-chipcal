@@ -12,6 +12,8 @@ grammar, the score and the [leaderboard](https://github.com/tergite/tergite-chip
 | `first_seed` | split start | first chip seed |
 | `visual` | true | attach a plot of each measurement (needs a vision-language model) |
 | `max_turns` | tier cap | override the turn cap |
+| `interface` | `json` | `json`: one JSON node action per reply. `schedule`: the code interface (below) |
+| `sandbox` | first that works | code interface: `bubblewrap` or `docker` |
 
 **Reward:** `chip_score` = the minimum over couplers of the fidelity from a final interleaved randomized
 benchmark of each final committed gate. A benchmark that is not identifiable counts 0.25; an incomplete gate
@@ -22,6 +24,27 @@ counts 0.
 
 **Turn cap:** set the agent seat's `max_turns` at least as high as the tier's turn cap. A lower value ends the
 conversation early; the chip is then scored as it stands.
+
+## The code interface
+
+With `--env.taskset.interface schedule` (tier 2q1c) each reply of the model holds one fenced `python` block that
+builds quantify-scheduler schedules. The environment runs the code in a sandbox, simulates the compiled schedules
+and replies with what the code printed and one status line. The chips, the lab-time budget, the final benchmark,
+the reward and the metrics are the same; `parse_failure_rate` counts the replies that held no code. Three more
+metrics are recorded: `protocol_requests`, `rejected_requests` and `sandbox_failures` (counts per episode).
+
+The sandbox runs on the machine that runs the environment, one per episode. That machine needs bubblewrap or
+docker and the client's Python environment:
+
+```bash
+python -m chipcal.schedule.sandbox setup          # for bubblewrap: the client's environment
+docker build -t chipcal-client:1 "$(python -c 'from chipcal.schedule.sandbox import CLIENT_DIR; print(CLIENT_DIR)')"   # for docker
+python -m chipcal.schedule.sandbox check          # says which one will be used
+```
+
+No hosted sandbox is supported: the model's code must run with no network and without chipcal, which this
+environment can only arrange where it starts the sandbox itself. See
+[docs/schedule-protocol.md](https://github.com/tergite/tergite-chipcal/blob/main/docs/schedule-protocol.md).
 
 ## Related work
 

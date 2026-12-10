@@ -46,10 +46,31 @@ Commit the folder and the regenerated files, and open a pull request.
   chips chosen from the folder name and checks that they reach the recorded scores, so a score cannot be edited
   without an action sequence that earns it. CI replays 2 chips; maintainers may replay all of them before merging.
 - A code baseline (`--kind code`) is checked by rerunning its policy on those chips.
+- An entry of the code interface is checked by replaying its stored requests (below). The code the model wrote is
+  not part of the entry and is never run.
 - Entries on fewer than all frozen chips are listed as partial and not ranked.
 
 Rules: use only what the environment shows the agent (no hidden device parameters, no oracle), the frozen chips of
 the stated benchmark version, and the standard environment settings.
+
+## Entries of the code interface
+
+A model run on the code interface ([docs/schedule-protocol.md](../docs/schedule-protocol.md), tier 2q1c) is
+evaluated and packed the same way, with `--interface schedule` on both commands:
+
+```bash
+python scripts/evaluate.py --policy model --interface schedule --model <model> --base-url <endpoint> --tier 2q1c --n 100 --out results/my-model-code
+python scripts/leaderboard.py new --from results/my-model-code --kind model --interface schedule --model <model> --name "My model" \
+    --track raw --submitter "My lab" --settings '{"temperature": 0.7, "thinking_tokens": 4096}' \
+    --out leaderboard/submissions/2026-12-01-my-model-code
+```
+
+The folder holds `requests.jsonl.gz` in place of `actions.jsonl`: for every episode, turn by turn, the requests the
+environment executed (the event list of each schedule, each commit, benchmark and stop). `verify` replays those
+requests on the chips and compares the scores. It starts no sandbox and runs no submitted code, so an entry
+cannot ask the verifier to execute anything. The same rules apply: only what the environment shows the agent, the
+frozen chips, the standard settings (the tier's reply cap, the standard sandbox limits). The board lists such an
+entry with "code interface" in its track column; it is ranked with the others, on the same score.
 
 ## For maintainers: publishing a model entry
 

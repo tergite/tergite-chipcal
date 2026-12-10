@@ -96,6 +96,25 @@ The reward is `chip_score`, the score below. The metrics also report the score /
 fidelity, success, discovery accuracy, invalid-action rate, parse-failure rate and lab time. On the test split of
 a named tier the tasks are the frozen benchmark chips.
 
+### The code interface (experimental)
+
+A second interface on the same chips with the same score: instead of one JSON node action per turn, the model
+writes Python that builds [quantify-scheduler](https://quantify-os.org/docs/quantify-scheduler/) schedules. The
+real Qblox compiler turns each schedule into a program for a dummy Cluster, and the environment simulates what that
+program says and returns integrated I/Q values, with no analysis and no plot. The code runs in a sandbox (bubblewrap
+or docker) that holds the pinned instrument stack and, of chipcal, only the one client file.
+
+```bash
+python -m chipcal.schedule.sandbox setup      # once: the sandbox's own Python environment
+python -m chipcal.run --interface schedule --tier 2q1c --seed 3000000 --out runs/code-demo \
+    --base-url http://127.0.0.1:8000/v1 --model <model>
+```
+
+It runs on tier 2q1c only and is a separate track: the JSON interface, its leaderboard entries and their
+verification are unchanged. [docs/schedule-protocol.md](docs/schedule-protocol.md) describes the protocol, the
+sandbox, what the lab simulates and refuses, the lab-time prices and every idealisation that remains (ideal
+single-qubit gates, a fixed readout response, isolated cells, the effective discovery model).
+
 ### See what the model sees
 
 `scripts/export_observations.py` plays an episode with the scripted calibration routine, or replays a recorded
@@ -282,6 +301,7 @@ final benchmark found in a different offset-charge state from the one they were 
 See [docs/physics.md](docs/physics.md) for what is modelled and simplified, and
 [docs/parameters.md](docs/parameters.md) for every sampled range and its published source.
 [docs/examples.md](docs/examples.md) walks through one successful calibration, turn by turn.
+[docs/schedule-protocol.md](docs/schedule-protocol.md) describes the code interface.
 
 ## Related work
 
