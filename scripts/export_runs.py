@@ -14,6 +14,11 @@ simulator is deterministic), saves the measurement data and checks that the repl
 episode can take an hour; ``--index`` replays a single episode so a cluster array can run them in parallel.
 ``card`` writes README.md from the run folders, so the card always matches what is uploaded. ``check`` fails when
 a model entry on the leaderboard has no run folder here.
+
+A run of the code interface (``"interface": "schedule"``) is added the same way. Its episodes hold the transcript,
+the request log, the lab's replies, the values every run returned and ``session.py``: the code the model wrote,
+reply by reply, with what each piece printed. Its ``measure`` replays the request log, which writes the replies
+and values again and checks the score; the code the model wrote is never run.
 """
 from __future__ import annotations
 
@@ -26,7 +31,7 @@ from pathlib import Path
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from leaderboard import ROOT, SCORE_TOLERANCE, load, load_entries, rank_key, summary  # noqa: E402
+from leaderboard import ROOT, SCORE_TOLERANCE, interface_of, load, load_entries, load_requests, rank_key, summary  # noqa: E402
 
 from chipcal import tiers  # noqa: E402
 from chipcal.run import measurement_node, save_measurement  # noqa: E402
@@ -44,6 +49,43 @@ def episode_id(row: dict) -> str:
     return f"{row['tier']}-{row['seed']}-{row['sample']}"
 
 
+def session_script(transcript: dict) -> str:
+    """The code of a code-interface episode as one Python file: a cell per reply (``# %%``, the form editors open as
+    a notebook), followed by what the cell printed, as comments. A record to read; it needs the episode's lab to run."""
+    lines = [f"# tergite-chipcal, code interface: the code a model wrote in one episode on chip {transcript['seed']} "
+             f"(tier {transcript['tier']}, guidance {transcript.get('guidance', 'none')}).",
+             "# One cell per reply, as it ran in the sandbox; under each cell, what it printed and the lab's status line.",
+             "# The names lab, device, ref and np are the sandbox's; see docs/schedule-protocol.md in the repository.", ""]
+    for turn in transcript["turns"]:
+        lines.append(f"# %% reply {turn['turn']}: {turn['status']}")
+        code = turn.get("code")
+        lines.append(code.rstrip("\n") if code and turn["status"] != "no_code" else "# (this reply held no code that was run)")
+        printed = (turn.get("observation") or "").rstrip("\n").splitlines()
+        lines += ["# --- printed ---", *("# " + line if line else "#" for line in printed), ""]
+    return "\n".join(lines)
+
+
+def add_schedule(meta: dict, rows: list, submission: Path, results: Path, dest: Path) -> None:
+    """The files of a code-interface run: what the environment executed and answered, and what the model wrote."""
+    for name in ("meta.json", "episodes.jsonl", "requests.jsonl.gz"):
+        shutil.copy2(submission / name, dest / name)
+    for row in rows:
+        src, ep = results / "episodes" / episode_id(row), dest / "episodes" / episode_id(row)
+        if not (src / "transcript.json").exists():
+            raise SystemExit(f"missing transcript: {src / 'transcript.json'}")
+        ep.mkdir(parents=True, exist_ok=True)
+        for name in ("run.json", "requests.jsonl.gz"):
+            shutil.copy2(src / name, ep / name)
+        with open(src / "transcript.json", "rb") as f_in, gzip.open(ep / "transcript.json.gz", "wb", 9) as f_out:
+            shutil.copyfileobj(f_in, f_out)
+        (ep / "session.py").write_text(session_script(json.loads((src / "transcript.json").read_text())))
+        if (src / "replies.jsonl.gz").exists():            # kept during the run: no replay needed
+            shutil.copy2(src / "replies.jsonl.gz", ep / "replies.jsonl.gz")
+            shutil.rmtree(ep / "measurements", ignore_errors=True)
+            if (src / "measurements").is_dir():
+                shutil.copytree(src / "measurements", ep / "measurements")
+
+
 def add(submission: Path, results: Path, out: Path) -> None:
     """Copy a submission and its episodes (transcripts, run summaries, the plots the model saw) into the dataset."""
     meta, rows, _ = load(submission)
@@ -51,6 +93,10 @@ def add(submission: Path, results: Path, out: Path) -> None:
         raise SystemExit("only model entries have runs to export")
     dest = run_dir(meta, submission, out)
     dest.mkdir(parents=True, exist_ok=True)
+    if interface_of(meta) == "schedule":
+        add_schedule(meta, rows, submission, results, dest)
+        print(f"added {dest.relative_to(out)}: {len(rows)} episodes")
+        return
     for name in ("meta.json", "episodes.jsonl", "actions.jsonl"):
         shutil.copy2(submission / name, dest / name)
     for row in rows:
@@ -86,6 +132,18 @@ def measure(submission: Path, out: Path, index: int | None = None) -> list[str]:
     dest = run_dir(meta, submission, out)
     rows = sorted(rows, key=lambda r: (r["seed"], r["sample"]))
     problems = []
+    if interface_of(meta) == "schedule":
+        from chipcal.schedule.runner import keep_replies
+        requests = load_requests(submission)
+        for row in rows if index is None else [rows[index]]:
+            folder = dest / "episodes" / episode_id(row)
+            got = float(keep_replies(meta["tier"], row["seed"], requests[(row["seed"], row["sample"])], folder)["score"])
+            ok = abs(got - row["score"]) <= SCORE_TOLERANCE
+            print(f"{submission.name}: chip {row['seed']}: recorded {row['score']:.6f}, replayed {got:.6f} "
+                  f"{'ok' if ok else 'MISMATCH'}; {len(list((folder / 'measurements').glob('*.json.gz')))} measurements", flush=True)
+            if not ok:
+                problems.append(f"chip {row['seed']}: recorded {row['score']} but the replay scores {got}")
+        return problems
     for row in rows if index is None else [rows[index]]:
         folder = dest / "episodes" / episode_id(row) / "measurements"
         folder.mkdir(parents=True, exist_ok=True)
@@ -124,15 +182,17 @@ def card(out: Path) -> str:
         folder = meta_path.parent
         meta, rows, _ = load(folder)
         runs.append((meta, summary(meta, rows), rows, folder.relative_to(out).as_posix()))
-    runs.sort(key=lambda r: (r[0]["tier"], *rank_key((r[0], r[1], r[3]))))
-    n_episodes = sum(len(r[2]) for r in runs)
+    runs.sort(key=lambda r: (r[0]["tier"], interface_of(r[0]), *rank_key((r[0], r[1], r[3]))))
+    code_runs = [r for r in runs if interface_of(r[0]) == "schedule"]
+    runs = [r for r in runs if interface_of(r[0]) == "json"]
+    n_episodes = sum(len(r[2]) for r in runs + code_runs)
     n_images = len(list(out.glob("*/*/episodes/*/images/*.png")))
     n_measure = len(list(out.glob("*/*/episodes/*/measurements/*.json.gz")))
 
     lines = ["---", "license: apache-2.0", "pretty_name: tergite-chipcal evaluation runs", "task_categories:",
              "- reinforcement-learning", "tags:", "- llm-agents", "- quantum-computing", "- superconducting-qubits",
              "- calibration", "- benchmark", "- agent-trajectories", "size_categories:", "- n<1K", "configs:"]
-    for meta, _, _, path in runs:
+    for meta, _, _, path in runs + code_runs:
         lines += [f"- config_name: {path.split('/')[-1]}", "  data_files:", "  - split: episodes",
                   f"    path: {path}/episodes.jsonl"]
     lines += ["---", "", "# tergite-chipcal evaluation runs", "",
@@ -146,7 +206,7 @@ def card(out: Path) -> str:
               "gates the agent leaves committed; a chip whose every final gate reaches 0.95 counts as calibrated, "
               "and the leaderboard ranks entries by the fraction of chips they calibrate.", "",
               f"This dataset holds the full record behind each model entry on the [leaderboard]({GITHUB}/blob/main/LEADERBOARD.md): "
-              f"{len(runs)} runs, {n_episodes} episodes, {n_images} plots and {n_measure} simulated measurements. "
+              f"{len(runs) + len(code_runs)} runs, {n_episodes} episodes, {n_images} plots and {n_measure} simulated measurements. "
               "The chips themselves are in [tergite/tergite-chipcal](https://huggingface.co/datasets/tergite/tergite-chipcal).", "",
               "> **Simulated data only.** No file describes a physical device. Physics model v0.1, not validated "
               "against hardware.", "", "## Runs", "",
@@ -162,6 +222,48 @@ def card(out: Path) -> str:
     lines += ["", "Raw track: the model gets only the task description, no strategy prompt. Guided track: a strategy "
               "prompt is appended to the system prompt, identified by its sha256 in `meta.json`. Scores are recomputed "
               "from `episodes.jsonl` exactly as on the leaderboard.", ""]
+    if code_runs:
+        lines += ["## Runs of the code interface", "",
+                  f"In these runs the model is given no calibration nodes. It writes [qblox-scheduler](https://pypi.org/project/qblox-scheduler/) "
+                  f"code, reply after reply; a sandbox without network compiles each schedule with the Qblox compiler and "
+                  f"the simulator plays it ([how it works]({GITHUB}/blob/main/docs/schedule-protocol.md)). The chips and the "
+                  "score are those of the runs above; the task is not, so the leaderboard ranks these runs among themselves. "
+                  "Each episode holds everything the model wrote (`session.py`, and its thinking in the transcript), "
+                  "everything the environment executed (`requests.jsonl.gz`) and everything it answered "
+                  "(`replies.jsonl.gz`, `measurements/`).", "",
+                  "| Run | Model | Guidance | Chips × samples | Calibrated (every final F ≥ 0.95), 95 % CI | Score: mean (95 % CI) "
+                  "| Code failed / reply | No code / reply | Refused requests / reply | Note |",
+                  "|---|---|---|---|---|---|---|---|---|---|"]
+        for meta, s, _, path in code_runs:
+            rev = meta.get("settings", {}).get("model_revision")
+            model = f"[{meta['model']}](https://huggingface.co/{meta['model']})" + (f" @ `{rev[:8]}`" if rev else "")
+            failed = f"{s['code_errors']:.3f}" if s["code_errors"] is not None else "–"
+            lines.append(f"| [{meta['name']}]({path}) | {model} | {meta['guidance']} | {s['chips']} × {s['samples']} | "
+                         f"**{s['calibrated']} / {s['episodes']}** ({100 * s['rate_lo']:.0f}–{100 * s['rate_hi']:.0f} %) | "
+                         f"{s['mean']:.3f} ({s['lo']:.3f}–{s['hi']:.3f}) | {failed} | {s['parse']:.3f} | "
+                         f"{s['invalid']:.3f} | {meta.get('caveat') or ''} |")
+        lines += ["", "Guidance **full**: the sandbox holds reference material the model may read (the scheduler's "
+                  "documentation, the public source of a calibration suite written for an older software stack, worked "
+                  "examples) and the prompt has sections on it and on common mistakes. Guidance **none**: the bare "
+                  "interface. `run.json` of every episode records the level and, for full, the pinned sources of the "
+                  "material. *Code failed*: the reply's code stopped with an error or ran out of its limits. *No code*: "
+                  "the reply held no code block. *Refused requests*: what the lab would not execute.", ""]
+        for meta, s, rows, path in code_runs:
+            lines += [f"### {meta['name']}", "", f"`{path}` · {meta['date']} · tergite-chipcal {meta['chipcal_version']}"
+                      + (f" · {meta['notes']}" if meta.get("notes") else ""), ""]
+            if meta.get("caveat"):
+                lines += [f"> **{meta['caveat'][0].upper() + meta['caveat'][1:]}.**", ""]
+            if meta.get("settings"):
+                lines += ["| Setting | Value |", "|---|---|", _fmt_settings(meta["settings"]), ""]
+            lines += ["| Chip | Score | True min fidelity | Discovery | Replies | Code failed | No code | Lab requests (refused) "
+                      "| Lab time (h) | End |", "|---|---|---|---|---|---|---|---|---|---|"]
+            for r in sorted(rows, key=lambda r: (r["seed"], r["sample"])):
+                lab = f"{r['lab_time_s'] / 3600:.2f}" if r.get("lab_time_s") is not None else "–"
+                lines.append(f"| {r['seed']} | {r['score']:.3f} | {r.get('min_true_fidelity', 0):.3f} | "
+                             f"{r.get('discovery_fraction', 0):.2f} | {r['n_turns']} | {r.get('code_errors', '–')} | "
+                             f"{r.get('parse_failures', '–')} | {r.get('n_protocol_requests', '–')} ({r.get('n_rejected_requests', '–')}) | "
+                             f"{lab} | {r.get('end_reason') or '–'} |")
+            lines += [""]
 
     for meta, s, rows, path in runs:
         lines += [f"### {meta['name']}", "", f"`{path}` · {meta['date']} · tergite-chipcal {meta['chipcal_version']}"
@@ -201,13 +303,14 @@ def card(out: Path) -> str:
               "| `observation`, `reward`, `reward_components` | environment internals, kept for completeness |", "",
               "One model call may return a batch of actions; they run as consecutive turns, and only the first turn of "
               "a batch carries `model_text` and `model_usage`.", "",
+              *(CODE_LAYOUT if code_runs else []),
               "**Measurements.** `{\"turn\", \"action\", \"dataset\"}`, where `dataset` is an "
               "[xarray](https://docs.xarray.dev) `Dataset.to_dict(data=\"list\")`: the swept axes as coordinates and the "
               "finite-shot outcomes (state populations, signal) as data variables, with the node's settings as "
               "attributes. Complex arrays are stored as `{\"real\", \"imag\"}`, NaN as `null`. They were regenerated by "
               "replaying the actions, which also re-confirmed every score.", "",
               "## Use", "", "```python", "import gzip, json", "from datasets import load_dataset", "",
-              f"rows = load_dataset(\"{REPO}\", \"{runs[0][3].split('/')[-1] if runs else '<run>'}\", split=\"episodes\")   # one row per chip", "",
+              f"rows = load_dataset(\"{REPO}\", \"{(runs + code_runs)[0][3].split('/')[-1] if runs + code_runs else '<run>'}\", split=\"episodes\")   # one row per chip", "",
               "ep = \"<tier>/<run>/episodes/<tier>-<seed>-<sample>\"   # after downloading the repo",
               "transcript = json.load(gzip.open(f\"{ep}/transcript.json.gz\"))",
               "for turn in transcript[\"turns\"][:5]:",
@@ -221,6 +324,7 @@ def card(out: Path) -> str:
               "    return xr.Dataset.from_dict(d)", "",
               "m = json.load(gzip.open(f\"{ep}/measurements/turn_003_resonator_spectroscopy.json.gz\"))",
               "print(m[\"action\"], to_xarray(m[\"dataset\"]))", "```", "",
+              *(CODE_USE if code_runs else []),
               "## Verify a score", "",
               "The simulator is deterministic given a chip and an action sequence, so any score here can be recomputed:", "",
               "```bash", f"git clone {GITHUB} && cd tergite-chipcal && pip install -e .",
@@ -237,7 +341,7 @@ def card(out: Path) -> str:
               "- Physics model v0.1 is a simulator, not validated against hardware; a good score here does not show that a model can calibrate hardware.", "",
               "## Licenses", "",
               "The data is released under Apache-2.0. Transcripts contain outputs of third-party models, used under their "
-              "licenses: Qwen3.8 and Gemma 4 (Apache-2.0) and NVIDIA Ising Calibration 1.5 (OpenMDW-1.1, which places "
+              "licenses: Qwen3.8, Qwen4 and Gemma 4 (Apache-2.0) and NVIDIA Ising Calibration 1.5 (OpenMDW-1.1, which places "
               "no restrictions on outputs). Model and product names belong to their respective owners and identify the "
               "models evaluated; no affiliation or endorsement is implied.", "",
               "**Owner:** Chalmers Next Labs AB · **License:** Apache-2.0", "",
@@ -245,6 +349,54 @@ def card(out: Path) -> str:
               "  title   = {tergite-chipcal: a simulated superconducting-qubit chip-calibration environment for LLM agents},",
               "  author  = {{Chalmers Next Labs AB}},", "  year    = {2026},", "  version = {0.2.0}", "}", "```", ""]
     return "\n".join(lines)
+
+
+CODE_LAYOUT = [
+    "### Runs of the code interface", "", "```",
+    "<tier>/<run>/",
+    "  meta.json            model, revision, settings, guidance level (leaderboard format)",
+    "  episodes.jsonl       one row per episode: score, fidelities, discovery, replies, failed code, refused requests",
+    "  requests.jsonl.gz    one row per episode: every request the environment executed, replayable",
+    "  episodes/<tier>-<seed>-<sample>/",
+    "    run.json             episode summary, score breakdown, sandbox and reference-material pins",
+    "    transcript.json.gz   the prompt and every reply (below)",
+    "    session.py           the code the model wrote, a cell per reply, with what each cell printed",
+    "    requests.jsonl.gz    what the environment executed, reply by reply: event lists, commits, benchmarks",
+    "    replies.jsonl.gz     what it answered to each request (without the values of a run)",
+    "    measurements/turn_<n>_run_<k>.json.gz   the values run k of reply n returned",
+    "```", "",
+    "**Transcript.** `{\"system_prompt\", \"first_message\", \"turns\": [...], \"score\": {...}, \"final_config\": [...]}`. "
+    "Each turn is one reply of the model:", "",
+    "| Field | Content |", "|---|---|",
+    "| `turn` | reply number |",
+    "| `reply` | the model's raw output: its thinking in `<think>…</think>`, then text and code |",
+    "| `code` | the code that was run: the reply's last fenced `python` block |",
+    "| `status` | `ok`, `error` (the code raised), `no_code`, `timeout`, `crashed` or `lost` (the sandbox) |",
+    "| `output`, `observation` | what the code printed, and what the model was shown next (the output and the lab's status line) |",
+    "| `requests`, `lab_time_s` | lab requests and simulated lab time used so far |",
+    "| `usage` | token counts of the reply |", "",
+    "**Requests and replies.** A request is `run` (an event list: the compiled schedule reduced to pulses, frequency "
+    "changes and acquisitions with their times), `commit_frequency`, `commit`, `benchmark`, `state` or `stop`. "
+    "`requests.jsonl.gz` has one line per reply: `{\"turn\", \"requests\": [...], \"sandbox\"}`. `replies.jsonl.gz` has one "
+    "line per request: `{\"turn\", \"request\", \"op\", \"ok\", ...}` with the reply the code received (the fitted fidelity "
+    "of a benchmark, the reason of a refusal, the lab time charged) and, for a run, the name of its measurement file.", "",
+    "**Measurements.** `{\"turn\", \"request\", \"kind\", \"bins\"}`: `bins` holds one list per pass (one per DC current "
+    "of a current sweep, else one) of `[channel, index, I, Q]`, the averaged signal of acquisition `index` on readout "
+    "channel `channel`; `I` and `Q` are lists of single shots where the schedule kept them. The schedule that "
+    "produced them is request `k` of reply `n` in `requests.jsonl.gz`.", ""]
+
+CODE_USE = [
+    "A run of the code interface:", "", "```python",
+    "ep = \"<tier>/<run>/episodes/<tier>-<seed>-<sample>\"",
+    "transcript = json.load(gzip.open(f\"{ep}/transcript.json.gz\"))",
+    "for turn in transcript[\"turns\"][:5]:",
+    "    print(turn[\"turn\"], turn[\"status\"], (turn[\"code\"] or \"\")[:200], turn[\"output\"][:200])", "",
+    "replies = [json.loads(line) for line in gzip.open(f\"{ep}/replies.jsonl.gz\", \"rt\")]",
+    "print([(r[\"turn\"], r.get(\"F_hat\"), r.get(\"passed\")) for r in replies if r[\"op\"] == \"benchmark\" and r[\"ok\"]])", "",
+    "import numpy as np", "",
+    "m = json.load(gzip.open(f\"{ep}/measurements/turn_001_run_01.json.gz\"))",
+    "signal = np.array([complex(i, q) for _, _, i, q in m[\"bins\"][0]])   # an averaged run: one value per acquisition",
+    "```", ""]
 
 
 def check(out: Path) -> list[str]:
@@ -256,6 +408,12 @@ def check(out: Path) -> list[str]:
         name = Path(path).name
         if not (out / meta["tier"] / name / "meta.json").exists():
             problems.append(f"{name}: no run folder in {out} (run export_runs.py add)")
+        elif interface_of(meta) == "schedule":
+            bare = [e.name for e in sorted((out / meta["tier"] / name / "episodes").glob("*"))
+                    if not (e / "replies.jsonl.gz").exists() or not (e / "session.py").exists()]
+            if bare:
+                problems.append(f"{name}: no replies or no session.py for {', '.join(bare)} (run export_runs.py add, "
+                                "then measure for a run that kept no replies)")
         else:
             bare = [e.name for e in sorted((out / meta["tier"] / name / "episodes").glob("*"))
                     if not any((e / "measurements").glob("*.json.gz"))]

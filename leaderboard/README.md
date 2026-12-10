@@ -89,7 +89,10 @@ Every model entry on the board has its full run on Hugging Face in
 the model saw and the simulated data of every measurement. Publish both together:
 
 1. Set the entry's `meta.json` `link` to `https://huggingface.co/datasets/tergite/tergite-chipcal-runs/tree/main/<tier>/<folder>`.
-2. Add the run, replay it to save its measurements (and re-confirm every score), and rewrite the dataset card:
+2. Add the run, replay it to save its measurements (and re-confirm every score), and rewrite the dataset card.
+   A run of the code interface is added the same way: its episodes carry the transcript, the request log, the
+   lab's replies, the values of every run and `session.py`, the code the model wrote; its `measure` replays the
+   request log, and is needed only to confirm the scores or for a run made with `--no-save-measurements`:
 
    ```bash
    python scripts/export_runs.py add leaderboard/submissions/<folder> --results results/<run>

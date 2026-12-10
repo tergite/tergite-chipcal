@@ -267,6 +267,53 @@ def test_the_leaderboard_verifies_a_code_entry_from_its_requests_alone(finished,
     assert any("requests.jsonl.gz" in problem for problem in leaderboard.validate(folder))
 
 
+def test_a_code_run_is_exported_with_what_was_written_executed_and_answered(finished, tmp_path, monkeypatch):
+    """scripts/export_runs.py: the dataset folder of a code-interface entry, its card, and the replay that writes
+    the replies of a run that kept none."""
+    import shutil
+    import export_runs
+    import leaderboard
+    out, transcript, _ = finished
+    results, hub = tmp_path / "results", tmp_path / "hub"
+    shutil.copytree(out, results / "episodes" / f"2q1c-{SEED}-0")
+    statuses = [t["status"] for t in transcript["turns"]]
+    row = {"tier": "2q1c", "seed": SEED, "sample": 0, "policy": "model", "interface": "schedule", "guidance": "full",
+           "parse_failures": statuses.count("no_code"), "code_errors": 0, "normalized_score": 0.5,
+           **{k: transcript["score"].get(k) for k in ("score", "success", "n_turns", "n_invalid_actions", "lab_time_s",
+                                                      "min_true_fidelity", "discovery_fraction", "final_rb_fidelity_per_coupler",
+                                                      "n_protocol_requests", "n_rejected_requests", "end_reason")}}
+    (results / "model.jsonl").write_text(json.dumps(row) + "\n")
+    monkeypatch.setattr(sys, "argv", ["leaderboard.py", "new", "--from", str(results), "--kind", "model", "--interface", "schedule",
+                                      "--model", "org/model", "--name", "A model", "--track", "raw", "--submitter", "a test",
+                                      "--settings", '{"temperature": 1.0}', "--out", str(tmp_path / "2026-12-10-a-model-code")])
+    leaderboard.main()
+    submission = tmp_path / "2026-12-10-a-model-code"
+    assert leaderboard.validate(submission) == []
+    export_runs.add(submission, results, hub)
+    run = hub / "2q1c" / submission.name
+    episode = run / "episodes" / f"2q1c-{SEED}-0"
+    assert sorted(p.name for p in run.iterdir()) == ["episodes", "episodes.jsonl", "meta.json", "requests.jsonl.gz"]
+    assert sorted(p.name for p in episode.iterdir()) == ["measurements", "replies.jsonl.gz", "requests.jsonl.gz", "run.json",
+                                                         "session.py", "transcript.json.gz"]
+    assert json.loads(gzip.open(episode / "transcript.json.gz", "rt").read()) == transcript
+    # The code the model wrote, a cell per reply, in the order it ran, with what each cell printed.
+    script = (episode / "session.py").read_text()
+    assert script.count("# %% reply ") == len(transcript["turns"]) and "# %% reply 9: ok" in script
+    assert all(turn["code"].rstrip("\n") in script for turn in transcript["turns"])
+    assert "# ready" in script and "lab.stop()" in script and "I think, therefore" not in script
+    compile(script, "session.py", "exec")                                  # a Python file a reader can open
+    kept = {p.name: p.read_bytes() for p in (episode / "measurements").iterdir()} | {"replies": (episode / "replies.jsonl.gz").read_bytes()}
+    # A run that kept no replies: the replay writes them, the same bytes, and confirms the score.
+    (episode / "replies.jsonl.gz").unlink()
+    shutil.rmtree(episode / "measurements")
+    assert export_runs.measure(submission, hub) == []
+    assert {p.name: p.read_bytes() for p in (episode / "measurements").iterdir()} | {"replies": (episode / "replies.jsonl.gz").read_bytes()} == kept
+    card = export_runs.card(hub)
+    assert "## Runs of the code interface" in card and f"| [A model](2q1c/{submission.name}) | [org/model]" in card
+    assert f"| {SEED} | {row['score']:.3f} |" in card and "session.py" in card and "replies.jsonl.gz" in card
+    assert f"- config_name: {submission.name}" in card
+
+
 def test_an_episode_runs_at_one_level_of_guidance(finished, tmp_path):
     """The level is the episode's: it decides the prompt and what the sandbox holds, it is recorded, and an
     episode's folder is not continued or returned at another level."""
