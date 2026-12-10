@@ -416,9 +416,17 @@ prints the time or an unseeded random number shows the model a text that differs
 replies and the logs do not.
 
 `requests.jsonl.gz` holds, turn by turn, the requests the environment executed: the event list of every accepted
-run, every commit, benchmark and stop, and a marker for every refused request. `chipcal.schedule.runner.replay_score`
-gives the score again from it, with no model, no sandbox and none of the model's code. The file is the same bytes
-for the same episode.
+run, every commit, benchmark and stop. A refused request changed nothing, so the log keeps a mark in its place:
+its op and the reason it was given, `{"op": "run", "refused": true, "error": "..."}`, with `"op": "malformed"`
+for a request that could not be read. `chipcal.schedule.runner.replay_score` gives the score again from the log,
+with no model, no sandbox and none of the model's code; a marked request is refused again for the reason on
+record, so a replay answers every request as the lab did. The file is the same bytes for the same episode on the
+same machine. Another machine, or another build of the numerical libraries, rounds differently: the replay of a
+133-reply model episode on a second machine gave its score to 2e-11. `verify` compares scores to 1e-6.
+
+The logs of the first entry on the board were written before the mark held the reason. They replay to the
+recorded scores and counters; a replay answers their refused requests with one fixed sentence, and the reasons
+are in the replies the run kept.
 
 A run also keeps what the lab answered, so that an episode can be studied and published without simulating it
 again. `replies.jsonl.gz` has one record per request, in the order of the request log: the reply the code received
@@ -426,7 +434,8 @@ again. `replies.jsonl.gz` has one record per request, in the order of the reques
 Those are in `measurements/turn_<n>_run_<k>.json.gz`, one file for run `k` of reply `n`:
 `{"turn", "request", "kind", "bins"}`, where `bins` holds one list per pass of `[channel, index, I, Q]`. Nothing
 reads these files back, and they hold nothing the code was not sent. `chipcal.schedule.runner.keep_replies` writes
-them again from a request log, the same bytes; `--no-save-measurements` of `scripts/evaluate.py` leaves them out.
+them again from a request log, the same bytes on the same machine, refusals included;
+`--no-save-measurements` of `scripts/evaluate.py` leaves them out.
 
 A leaderboard entry of this track is a model entry with `"interface": "schedule"` in `meta.json`; it holds
 `requests.jsonl.gz` in place of `actions.jsonl`, and `python scripts/leaderboard.py verify` replays the stored

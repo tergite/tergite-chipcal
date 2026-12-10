@@ -43,6 +43,7 @@ OVER = "the episode is over"
 NO_TURN = "no turn is open"
 NO_TIME = "the request does not fit the remaining lab time"
 INTERNAL = "the environment could not process this request"
+REFUSED = "this request was refused when the episode ran; its log does not hold the reason"
 
 
 def _fields(request, required):
@@ -186,9 +187,10 @@ class Session:
             request, problem = None, str(exc)
         return ev.dumps(self.handle(request, problem))
 
-    def handle(self, request, problem=None) -> dict:
+    def handle(self, request, problem=None, marker=None) -> dict:
         """One request to its reply. Never raises: an error inside the environment becomes a fixed message.
-        ``problem`` says why the request could not even be read; it is then refused like any other bad request."""
+        ``problem`` says why the request could not even be read; it is then refused like any other bad request.
+        ``marker`` is a replay's: what the log kept of a request that was refused, which is refused again."""
         if self.over:
             return {"ok": False, "ended": True, "error": OVER}
         if self._record is None:
@@ -197,31 +199,39 @@ class Session:
             return {"ok": False, "rejected": True, "error": TURN_LIMIT}
         self.counters["requests"] += 1
         self._turn_requests += 1
-        # What the log keeps of a refused request: enough to refuse it again on replay, and why. A refused request
-        # changed nothing, so its event list is not kept.
-        logged = {"op": "malformed"}
-        try:
-            if problem is not None:
-                raise Rejected(problem)
-            if type(request) is not dict or type(request.get("op")) is not str or request["op"] not in OPS:
-                raise Rejected(f"a request is an object with \"op\", one of {list(OPS)}")
-            logged = {"op": request["op"], "refused": True}
-            if request["op"] == "run":
-                _fields(request, ("events",))
-                doc = ev.validate(request["events"])
-                reply = self._run(doc)
-                logged = {"op": "run", "events": doc}
-            else:
-                reply, logged = self._act(request)
-        except Rejected as exc:
+        # What the log keeps of a refused request: its op and the reason it was given, so that a replay refuses it
+        # again with the reply it had. A refused request changed nothing, so its event list is not kept.
+        logged, refusal = {"op": "malformed"}, None
+        if marker is not None:
+            logged = marker
+            refusal = marker["error"] if type(marker.get("error")) is str else REFUSED
+            if refusal == INTERNAL:
+                self.counters["internal"] += 1
+        else:
+            try:
+                if problem is not None:
+                    raise Rejected(problem)
+                if type(request) is not dict or type(request.get("op")) is not str or request["op"] not in OPS:
+                    raise Rejected(f"a request is an object with \"op\", one of {list(OPS)}")
+                logged = {"op": request["op"]}
+                if request["op"] == "run":
+                    _fields(request, ("events",))
+                    doc = ev.validate(request["events"])
+                    reply = self._run(doc)
+                    logged = {"op": "run", "events": doc}
+                else:
+                    reply, logged = self._act(request)
+            except Rejected as exc:
+                refusal = str(exc)
+            except Exception:                 # noqa: BLE001 - nothing of the environment's state may reach the reply
+                self.counters["internal"] += 1
+                refusal = INTERNAL
+            if refusal is not None:
+                logged = {"op": logged["op"], "refused": True, "error": refusal}
+        if refusal is not None:
             self.counters["rejected"] += 1
             self._turn_rejected += 1
-            reply = {"ok": False, "rejected": True, "error": str(exc)}
-        except Exception:                     # noqa: BLE001 - nothing of the environment's state may reach the reply
-            self.counters["internal"] += 1
-            self.counters["rejected"] += 1
-            self._turn_rejected += 1
-            reply = {"ok": False, "rejected": True, "error": INTERNAL}
+            reply = {"ok": False, "rejected": True, "error": refusal}
         self._record["requests"].append(logged)
         if not self.over and self.counters["requests"] >= self.max_requests:
             self._force_stop("request cap")
@@ -370,9 +380,17 @@ class Session:
         return done
 
 
+def was_refused(request) -> bool:
+    """Whether a logged request is the mark of one that was refused when the episode ran."""
+    return (type(request) is dict and type(request.get("op")) is str
+            and (request.get("refused") is True or request["op"] == "malformed"))
+
+
 def replay(env, turns, sink=None, on_reply=None) -> Session:
     """Run logged turns on a reset environment: the requests again, in order, and nothing else. ``on_reply``
-    listens to the replies (``Session.on_reply``): the simulator is deterministic, so they are the episode's own."""
+    listens to the replies (``Session.on_reply``): the simulator is deterministic, so they are the episode's own.
+    A request the log marks as refused is refused again with the reason on record; a log from before the reason
+    was kept gives it one fixed sentence (``REFUSED``)."""
     session = Session(env, sink)
     session.on_reply = on_reply
     for record in turns:
@@ -380,6 +398,6 @@ def replay(env, turns, sink=None, on_reply=None) -> Session:
             break
         session.begin_turn()
         for request in record["requests"]:
-            session.handle(request)
+            session.handle(request, marker=request if was_refused(request) else None)
         session.end_turn(record.get("sandbox", "ok"))
     return session

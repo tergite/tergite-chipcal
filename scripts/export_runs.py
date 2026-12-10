@@ -17,8 +17,9 @@ a model entry on the leaderboard has no run folder here.
 
 A run of the code interface (``"interface": "schedule"``) is added the same way. Its episodes hold the transcript,
 the request log, the lab's replies, the values every run returned and ``session.py``: the code the model wrote,
-reply by reply, with what each piece printed. Its ``measure`` replays the request log, which writes the replies
-and values again and checks the score; the code the model wrote is never run.
+reply by reply, with what each piece printed. Its ``measure`` replays the request log and checks the score; the
+code the model wrote is never run. For a run that kept no replies the replay writes the replies and values; what a
+run did keep stays as the run wrote it.
 """
 from __future__ import annotations
 
@@ -137,16 +138,31 @@ def measure(submission: Path, out: Path, index: int | None = None) -> list[str]:
     rows = sorted(rows, key=lambda r: (r["seed"], r["sample"]))
     problems = []
     if interface_of(meta) == "schedule":
+        import tempfile
         from chipcal.schedule.runner import keep_replies
         for row in rows if index is None else [rows[index]]:
             folder = dest / "episodes" / episode_id(row)
             key = (row["seed"], row["sample"])
-            got = float(keep_replies(meta["tier"], row["seed"], load_requests(submission, only={key})[key], folder)["score"])
+            turns = load_requests(submission, only={key})[key]
+            # What the run kept stays as the run wrote it: its replay is written somewhere else and compared. The
+            # values can differ in the last digits on another machine, so only the names must agree. A run that
+            # kept nothing gets its replies and measurements from the replay.
+            kept = (folder / "replies.jsonl.gz").exists()
+            with tempfile.TemporaryDirectory() as scratch:
+                target = Path(scratch) if kept else folder
+                got = float(keep_replies(meta["tier"], row["seed"], turns, target)["score"])
+                names = sorted(path.name for path in (target / "measurements").glob("*.json.gz"))
+                there = sorted(path.name for path in (folder / "measurements").glob("*.json.gz"))
+                same = sum((folder / "measurements" / name).read_bytes() == (target / "measurements" / name).read_bytes()
+                           for name in names if name in there)
             ok = abs(got - row["score"]) <= SCORE_TOLERANCE
             print(f"{submission.name}: chip {row['seed']}: recorded {row['score']:.6f}, replayed {got:.6f} "
-                  f"{'ok' if ok else 'MISMATCH'}; {len(list((folder / 'measurements').glob('*.json.gz')))} measurements", flush=True)
+                  f"{'ok' if ok else 'MISMATCH'}; {len(names)} measurements"
+                  + (f", {same} of them the same bytes as the run kept" if kept else ", written from the replay"), flush=True)
             if not ok:
                 problems.append(f"chip {row['seed']}: recorded {row['score']} but the replay scores {got}")
+            if names != there:
+                problems.append(f"chip {row['seed']}: the run kept {len(there)} measurements, its request log gives {len(names)}")
         return problems
     for row in rows if index is None else [rows[index]]:
         folder = dest / "episodes" / episode_id(row) / "measurements"

@@ -104,7 +104,8 @@ def test_an_episode_leaves_logs_that_replay_to_its_score(finished):
 
 def test_an_episode_keeps_what_the_lab_answered(finished, tmp_path):
     """Every reply the code received is in replies.jsonl.gz, in the order of the request log, and the values of
-    every run are in measurements/. A replay of the request log writes the same files, byte for byte."""
+    every run are in measurements/. A replay of the request log writes the same files, byte for byte (this episode
+    has no refused request; test_schedule_session.py replays one that has)."""
     out, transcript, _ = finished
     requests, replies = runner.read_requests(out), runner.read_replies(out)
     logged = [(record["turn"], k, request["op"]) for record in requests for k, request in enumerate(record["requests"], 1)]
@@ -389,6 +390,15 @@ def test_a_code_run_is_exported_with_what_was_written_executed_and_answered(fini
     shutil.rmtree(episode / "measurements")
     assert export_runs.measure(submission, hub) == []
     assert {p.name: p.read_bytes() for p in (episode / "measurements").iterdir()} | {"replies": (episode / "replies.jsonl.gz").read_bytes()} == kept
+    # A run that kept them: the replay confirms the score, and what the run kept stays as the run wrote it.
+    (episode / "replies.jsonl.gz").write_bytes(b"what the run kept")
+    assert export_runs.measure(submission, hub) == [] and (episode / "replies.jsonl.gz").read_bytes() == b"what the run kept"
+    lost = sorted((episode / "measurements").iterdir())[0]
+    lost.unlink()
+    assert export_runs.measure(submission, hub) == [f"chip {SEED}: the run kept 5 measurements, its request log gives 6"]
+    assert not lost.exists() and (episode / "replies.jsonl.gz").read_bytes() == b"what the run kept"
+    lost.write_bytes(kept[lost.name])
+    (episode / "replies.jsonl.gz").write_bytes(kept["replies"])
     card = export_runs.card(hub)
     assert "## Runs of the code interface" in card and f"| [A model](2q1c/{submission.name}) | [org/model]" in card
     assert f"| {SEED} | {row['score']:.3f} |" in card and "session.py" in card and "replies.jsonl.gz" in card

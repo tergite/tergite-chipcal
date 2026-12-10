@@ -160,7 +160,9 @@ def read_replies(folder) -> list:
 
 def keep_replies(tier, seed, turns, out, max_turns=None) -> dict:
     """Write the replies and measurements of an episode into ``out`` from its request log alone, and return the
-    replayed score: for a run that kept none, or to check one that did (the files come out byte for byte)."""
+    replayed score: for a run that kept none, or to check one that did. On the machine that ran the episode the
+    files come out byte for byte; another machine rounds differently in the last digits. A log from before the
+    reason of a refusal was kept gives the reply of a refused request one fixed sentence (``session.REFUSED``)."""
     from chipcal.schedule.session import replay
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)

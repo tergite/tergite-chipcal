@@ -1,6 +1,7 @@
 """One episode of the schedule protocol on the trusted side: the same lab as the JSON interface, the same score,
 and every request priced, refused or failed without leaving a trace it should not."""
 import copy
+import gzip
 import json
 import random
 import subprocess
@@ -208,6 +209,81 @@ def test_the_same_requests_give_the_same_bytes_and_replay_gives_the_same_episode
     kept = [r for record in first.log for r in record["requests"]]
     assert sum(r.get("refused", False) or r["op"] == "malformed" for r in kept) == 5
     assert all("events" in r for r in kept if r["op"] == "run" and not r.get("refused"))
+
+
+def _hear(into):
+    return lambda turn_number, k, logged, reply: into.append((turn_number, k, ev.dumps(logged), ev.dumps(reply)))
+
+
+def test_a_replay_answers_as_the_lab_did_refusals_included(tmp_path):
+    """The log keeps the reason of every refusal, so a replay gives every reply of the episode again, and
+    chipcal.schedule.runner.keep_replies writes the files a listener wrote while the episode ran."""
+    from chipcal.schedule import runner
+    first, live, kept = session(), [], []
+    keeper = runner.reply_keeper(tmp_path / "live", kept.append)
+
+    def listener(*told):
+        _hear(live)(*told)
+        keeper(*told)
+    first.on_reply = listener
+    (tmp_path / "live").mkdir()
+    _episode(first, [])
+    log, replayed = json.loads(json.dumps(first.log)), []
+    again = replay(chip("2q1c", SEED, guardrails=False), log, on_reply=_hear(replayed))
+    assert replayed == live and again.counters == first.counters
+    reasons = [json.loads(reply)["error"] for _, _, _, reply in live if json.loads(reply).get("rejected")]
+    marks = [r for record in log for r in record["requests"] if r.get("refused")]
+    assert [mark["op"] for mark in marks] == ["benchmark", "commit", "run", "run", "malformed"]
+    assert [mark["error"] for mark in marks] == reasons and all(set(mark) == {"op", "refused", "error"} for mark in marks)
+    assert "discovery" in reasons[0] and "200" in reasons[2] and reasons[3] == "run: missing key 'events'; it takes ['events']"
+    # The files of the replay are the files of the episode.
+    assert runner.keep_replies("2q1c", SEED, log, tmp_path / "again") == first.score()
+    lines = gzip.open(tmp_path / "again" / "replies.jsonl.gz", "rt").read().splitlines()
+    assert lines == [ev.dumps(record) for record in kept] and len(lines) == first.counters["requests"]
+    names = sorted(path.name for path in (tmp_path / "live" / "measurements").iterdir())
+    assert names == sorted(path.name for path in (tmp_path / "again" / "measurements").iterdir()) and len(names) == 9
+    for name in names:
+        assert (tmp_path / "again" / "measurements" / name).read_bytes() == (tmp_path / "live" / "measurements" / name).read_bytes()
+
+
+def test_a_log_without_reasons_replays_to_the_same_episode():
+    """A log written before the reason was kept marks a refused request by its op alone. It replays to the same
+    score, counters, state and log; the replies of its refused requests say that the reason is not on record."""
+    first = session()
+    _episode(first, [])
+    old = json.loads(json.dumps(first.log))
+    for record in old:
+        record["requests"] = [request if not request.get("refused") else {"op": "malformed"} if request["op"] == "malformed"
+                              else {"op": request["op"], "refused": True} for request in record["requests"]]
+    assert ev.dumps(old) != ev.dumps(first.log)
+    heard = []
+    again = replay(chip("2q1c", SEED, guardrails=False), json.loads(json.dumps(old)),
+                   on_reply=lambda turn_number, k, logged, reply: heard.append(reply))
+    assert again.score() == first.score() and again.counters == first.counters and again.state() == first.state()
+    assert ev.dumps(again.log) == ev.dumps(old)
+    refused = [reply for reply in heard if reply.get("rejected")]
+    assert refused == [{"ok": False, "rejected": True, "error": sessionmod.REFUSED}]*5
+
+
+def test_an_error_inside_the_environment_is_refused_and_replayed_as_one(monkeypatch):
+    """Nothing of an unexpected error reaches the reply or the log; the replay counts it again."""
+    current = session()
+    request = scan_request(current, "q0", "readout", 6.6e9)[2]
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("a path, a seed, a hidden value")
+    with monkeypatch.context() as patched:
+        patched.setattr(planmod, "build", broken)
+        (lost,) = turn(current, request)
+    (fine,) = turn(current, request)
+    assert lost == {"ok": False, "rejected": True, "error": sessionmod.INTERNAL} and fine["ok"]
+    assert current.log[0]["requests"] == [{"op": "run", "refused": True, "error": sessionmod.INTERNAL}]
+    assert current.counters["internal"] == 1 and current.counters["rejected"] == 1
+    heard = []
+    again = replay(chip("2q1c", SEED, guardrails=False), json.loads(json.dumps(current.log)),
+                   on_reply=lambda turn_number, k, logged, reply: heard.append(ev.dumps(reply)))
+    assert heard == [ev.dumps(lost), ev.dumps(fine)] and again.counters == current.counters
+    assert ev.dumps(again.log) == ev.dumps(current.log)
 
 
 def test_nothing_in_a_reply_or_the_log_depends_on_the_clock_or_the_process():
@@ -530,7 +606,9 @@ def test_garbage_lines_are_refused_with_a_message():
         assert reply["ok"] is False and reply["rejected"] and reply["error"], line[:40]
     current.end_turn()
     assert current.counters == {"requests": len(lines), "rejected": len(lines), "failed": 0, "sandbox_failures": 0, "internal": 0}
-    assert all(request in ({"op": "malformed"}, {"op": "run", "refused": True}) for request in current.log[0]["requests"])
+    for request, line in zip(current.log[0]["requests"], lines):
+        assert set(request) == {"op", "refused", "error"} and request["op"] in ("malformed", "run"), line[:40]
+        assert request["refused"] is True and request["error"] and len(request["error"]) < 400, line[:40]
 
 
 def test_the_trusted_package_imports_no_instrument_stack():
