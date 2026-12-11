@@ -49,6 +49,10 @@ LO_RANGE_HZ = (2e9, 9e9)                 # readout and drive outputs, as OneQubi
 FLUX_LO_RANGE_HZ = (2e9, 18e9)
 FLUX_LO_HZ = 3.9e9                       # where the flux line's LO stands at the start of an episode
 FREQUENCY_TOLERANCE_HZ = 1.0
+LO_START_HZ = 1e-3                       # an LO no request has named yet stands where the episode started; a request
+                                         # that names it this close to that value has not moved it. The last digits
+                                         # of a starting value depend on the machine that computed it (a few
+                                         # microhertz), the state shows it and code sends it back
 SPECTROSCOPY_AMPLITUDE_MAX = 0.1
 NODE_OF = {"readout": "resonator_spectroscopy", "f01": "qubit_01_spectroscopy", "f12": "qubit_12_spectroscopy"}
 
@@ -66,11 +70,14 @@ class Lab:
     discovery: object = None               # DiscoverySettings (first-light scan limits), or None
     cost: CostModel = field(default_factory=CostModel)
     profile: MeasurementProfile = field(default_factory=default_profile)
+    lo_start: frozenset = frozenset()      # the outputs no request has named yet: their LO stands where the
+                                           # episode started (LO_START_HZ)
 
 
-def lab_of(chain_env, lo: dict, clocks: dict | None = None) -> Lab:
+def lab_of(chain_env, lo: dict, clocks: dict | None = None, lo_start=()) -> Lab:
     """The public lab state of a ``ChainCalibrationEnv``. ``clocks`` replaces the committed discovery
-    frequencies where the environment runs without discovery (tests of the executor on such tiers)."""
+    frequencies where the environment runs without discovery (tests of the executor on such tiers).
+    ``lo_start`` names the outputs whose LO no request has named yet."""
     labels = chain_env.qubit_labels()
     couplers = {label: tuple(chainmod.coupler_qubit_labels(i, chain_env.chain, labels))
                 for i, label in enumerate(chain_env.coupler_labels())}
@@ -84,7 +91,8 @@ def lab_of(chain_env, lo: dict, clocks: dict | None = None) -> Lab:
         ready=True if discovery is None else bool(discovery.ready),
         if_limit_hz=250e6 if discovery is None else float(discovery.settings.max_if_hz),
         discovery=None if discovery is None else discovery.settings,
-        cost=chain_env.cost_model, profile=chain_env.measurement_profile or default_profile())
+        cost=chain_env.cost_model, profile=chain_env.measurement_profile or default_profile(),
+        lo_start=frozenset(lo_start))
 
 
 def initial_lo(chain_env) -> dict:
@@ -289,7 +297,14 @@ class _Reader:
             low, high = FLUX_LO_RANGE_HZ if name.startswith("flux:") else LO_RANGE_HZ
             if not low <= hz <= high:
                 _refuse(f"settings.lo_hz: {name} must be in [{low:g}, {high:g}] Hz")
-            if hz != lab.lo[name]:
+            # An LO takes the value a request names. It has moved, and the move is charged, when that is another
+            # value than the one it stood at: one last digit is enough. The comparison is exact because both
+            # values are in the request log, the same on every machine. The exception is an LO no request has
+            # named yet. It stands where the episode started, the last digits of that value depend on the machine
+            # that computed it, the state shows it and the code sends it back: an exact comparison would charge a
+            # replay on another machine for a move the episode never made.
+            stood = lab.lo[name]
+            if abs(hz - stood) > LO_START_HZ if name in lab.lo_start else hz != stood:
                 changes[name] = hz
         if self.dc is not None:
             if self.kind == "discovery":

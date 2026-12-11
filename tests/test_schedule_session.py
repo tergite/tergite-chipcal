@@ -3,6 +3,7 @@ and every request priced, refused or failed without leaving a trace it should no
 import copy
 import gzip
 import json
+import math
 import random
 import subprocess
 import sys
@@ -65,6 +66,54 @@ def test_first_light_scans_match_the_json_interface(tier, seed):
     assert len(scans) == 3*len(current.chain_env.qubit_labels())
     assert current.chain_env.discovery.committed == mirror.discovery.committed
     assert current.chain_env.discovery.evidence.keys() == mirror.discovery.evidence.keys()
+
+
+def test_an_lo_has_moved_when_a_request_names_another_value_than_the_one_it_stood_at():
+    """An LO takes the value a request names, and any other value than the one it stood at is a move, charged: one
+    last digit is enough, because both values are in the request log. The one comparison that is not exact is the
+    first. A drive LO starts at the design frequency, whose last digits depend on the machine that computed it; the
+    state shows it and the code sends it back, so a request replayed on another machine names an LO a few
+    microhertz from where it stands there. That is no move: nothing is charged, the reply is the same, and the LO
+    takes the value of the request."""
+    here, there, fresh = session(), session(), session()
+    there.lo["drive:q0"] += 3e-6                                              # another machine's last digits
+    assert there.lo["drive:q0"] != here.lo["drive:q0"] and here.lo["drive:q0"] != round(here.lo["drive:q0"])
+    truth = here.chain_env.discovery._truth["q0"]
+    _, _, readout = scan_request(here, "q0", "readout", round(float(truth["readout"])/1e6)*1e6 + 2e6)
+    value = None
+    for current in (here, there, fresh):
+        assert turn(current, json.loads(ev.dumps(readout)))[0]["ok"]
+        value = found(current.chain_env, "q0", "readout")
+        assert turn(current, {"op": "commit_frequency", "qubit": "q0", "transition": "readout", "frequency_hz": value})[0]["ok"]
+    _, listing, request = scan_request(here, "q0", "f01", round(float(truth["f01"])/1e6)*1e6 + 2e6)
+    request["events"]["settings"]["lo_hz"]["drive:q0"] = here.lo["drive:q0"]   # the LO as the state shows it
+    named = dict(request["events"]["settings"]["lo_hz"])
+    mine, theirs = turn(here, request)[0], turn(there, json.loads(ev.dumps(request)))[0]
+    assert mine["ok"] and "LO moved" not in mine["note"] and ev.dumps(theirs) == ev.dumps(mine)
+    assert {output: there.lo[output] for output in named} == named
+    assert there.chain_env.total_time == here.chain_env.total_time and there.state() == here.state()
+
+    def with_drive_lo(hz):
+        other = copy.deepcopy(request)
+        other["events"]["settings"]["lo_hz"]["drive:q0"] = hz
+        return other
+
+    def is_a_move(reply):
+        assert reply["ok"] and "1 LO moved" in reply["note"]
+        assert reply["lab_time_s"] == pytest.approx(mine["lab_time_s"] + planmod.LO_CHANGE_S, rel=1e-12)
+
+    # A first value the code chose itself is a move, however close: here the starting LO rounded to a tenth of a hertz.
+    rounded = round(named["drive:q0"], 1)
+    assert planmod.LO_START_HZ < abs(rounded - named["drive:q0"]) < 0.06
+    is_a_move(turn(fresh, with_drive_lo(rounded))[0])
+    assert fresh.lo["drive:q0"] == rounded
+    # Once a request has named an LO it stands at a value the log holds, and the comparison is exact on every
+    # machine: the same value again is no move, the next float is one.
+    for current in (here, there):
+        again = turn(current, json.loads(ev.dumps(request)))[0]
+        assert again["ok"] and "LO moved" not in again["note"] and again["lab_time_s"] == mine["lab_time_s"]
+        is_a_move(turn(current, with_drive_lo(math.nextafter(named["drive:q0"], math.inf)))[0])
+    assert there.chain_env.total_time == here.chain_env.total_time and there.state() == here.state()
 
 
 def test_the_largest_first_light_scan_is_accepted_and_answered_promptly():

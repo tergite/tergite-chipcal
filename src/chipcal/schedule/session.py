@@ -70,6 +70,7 @@ class Session:
         if self.chain_env.guardrails:
             raise ValueError("the schedule protocol needs an environment without guardrails: it rejects, it does not repair")
         self.lo = initial_lo(self.chain_env)
+        self._lo_start = set(self.lo)         # the outputs no request has named yet (plan.LO_START_HZ)
         self.max_turns = int(env.max_turns)
         self.max_requests = REQUESTS_PER_TURN_CAP*self.max_turns
         self.turn = 0
@@ -93,7 +94,7 @@ class Session:
         return self.terminated or self.truncated
 
     def lab(self) -> planmod.Lab:
-        return lab_of(self.chain_env, self.lo)
+        return lab_of(self.chain_env, self.lo, lo_start=self._lo_start)
 
     def state(self) -> dict:
         """Everything the agent may know about the lab now. The reset observation holds the same facts."""
@@ -374,7 +375,8 @@ class Session:
                 self.counters["failed"] += 1
                 done, values = {"ok": False, "failed": True, "error": str(exc)}, None
         charged["result"] = ce._result(None, plan.seconds, {})
-        self.lo.update(plan.lo_changes)
+        self.lo.update(doc["settings"]["lo_hz"])         # every LO the request names, moved or not (plan._outputs)
+        self._lo_start.difference_update(doc["settings"]["lo_hz"])
         if values is not None:
             done["bins"] = executor.bins_json(plan, values)
         return done

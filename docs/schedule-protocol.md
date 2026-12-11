@@ -285,6 +285,12 @@ A request is priced from the schedule itself, before it runs:
 | `relaxation`, `gates` | 15 s + 2 ms per shot of the schedule + duration × repetitions; with DC currents of its own, 20 s per current, and the shots and the duration count once per current |
 | any | + 2 s for every LO the request moves |
 
+An LO takes the value a request names. It has moved when that is another value than the one it stood at, and one
+last digit is enough: both values are in the request log, the same on every machine. An LO that no request has
+named yet stands where the episode started. The state shows that value with the last digits of the machine that
+computed it, a few microhertz apart from one machine to the next, so a request that names such an LO within
+1 mHz of its starting value has not moved it, on that machine or on the one that replays the episode.
+
 Commits and the benchmark cost what they cost on the JSON interface. The numbers come from `CostModel` and the
 measurement profile, so a schedule laid out like a node costs what the node costs. The exceptions, all of them cases
 where a node's price is not the time of its own schedule:
