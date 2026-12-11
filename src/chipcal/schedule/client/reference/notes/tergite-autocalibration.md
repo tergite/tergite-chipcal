@@ -31,7 +31,7 @@ The families are `readout`, `qubit_control`, `coupler` and `characterization`.
   parameter or the readout have nothing to set here. The lab's `Rxy12` is the counterpart of `Rxy_12`.
 - The lab returns integrated I/Q values. tergite's coupler nodes read three-state populations from a
   discriminator it trained earlier; here that step is yours.
-- tergite names a coupler by its qubits (`q06_q07`) and reads parameters from Redis and from its device elements
+- tergite names a coupler by its qubits (`qA_qB`) and reads parameters from Redis and from its device elements
   (`edge.cz.square_amp()`); here couplers are `c0`, `c1`, ..., values are your own variables, and what counts is
   what `lab.commit` and `lab.commit_frequency` were given.
 - The flux line's down-conversion is the same idea: the clock of the flux line is `downconvert - tone`, with
