@@ -371,7 +371,7 @@ def card(out: Path) -> str:
               "**Owner:** Chalmers Next Labs AB · **License:** Apache-2.0", "",
               "## Citation", "", "```bibtex", "@software{tergite_chipcal_2026,",
               "  title   = {tergite-chipcal: a simulated superconducting-qubit chip-calibration environment for LLM agents},",
-              "  author  = {{Chalmers Next Labs AB}},", "  year    = {2026},", "  version = {0.2.0}", "}", "```", ""]
+              "  author  = {{Chalmers Next Labs AB}},", "  year    = {2026},", "  version = {0.3.0}", "}", "```", ""]
     return "\n".join(lines)
 
 
