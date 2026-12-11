@@ -91,6 +91,10 @@ def test_an_episode_leaves_logs_that_replay_to_its_score(finished):
                                                      "transcript.json", "turns.jsonl"]
     run = json.loads((out / "run.json").read_text())
     assert run["status"] == "complete" and run["interface"] == "schedule" and run["client"]["qblox-scheduler"] == "1.1.1"
+    # The libraries that drew the counts and fitted the score are on record: a replay needs a NumPy that draws alike.
+    import numpy
+    import scipy
+    assert run["libraries"] == {"python": sys.version.split()[0], "numpy": numpy.__version__, "scipy": scipy.__version__}
     # The default level of guidance is "full"; the run says which reference material its sandbox held.
     assert run["guidance"] == {"level": "full", "reference": sandboxmod.reference_pins()} and transcript["guidance"] == "full"
     assert "REFERENCE MATERIAL" in transcript["system_prompt"]
@@ -264,6 +268,12 @@ def test_the_leaderboard_verifies_a_code_entry_from_its_requests_alone(finished,
     assert leaderboard.verify(folder, 1) == []
     (folder / "episodes.jsonl").write_text(json.dumps({**row, "score": row["score"] + 0.01}) + "\n")
     assert len(leaderboard.verify(folder, 1)) == 1
+    # A mismatch on a machine with another NumPy than the entry's comes with a line that says so: releases before
+    # and after 2.5.0 draw other counts from the same seed.
+    assert leaderboard.library_note(meta) is None                                 # nothing on record
+    assert leaderboard.library_note({**meta, "settings": {"libraries": runner.libraries()}}) is None
+    other = {**meta, "settings": {"libraries": {**runner.libraries(), "numpy": "2.4.6-other"}}}
+    assert "NumPy 2.4.6-other" in leaderboard.library_note(other)
     (folder / "requests.jsonl.gz").unlink()
     assert any("requests.jsonl.gz" in problem for problem in leaderboard.validate(folder))
 
@@ -366,6 +376,8 @@ def test_a_code_run_is_exported_with_what_was_written_executed_and_answered(fini
     leaderboard.main()
     submission = tmp_path / "2026-12-10-a-model-code"
     assert leaderboard.validate(submission) == []
+    # The entry takes over what the episodes recorded about the libraries that drew their counts.
+    assert json.loads((submission / "meta.json").read_text())["settings"] == {"temperature": 1.0, "libraries": runner.libraries()}
     # The entry may hold a pointer in place of its request log; the dataset holds the log either way.
     monkeypatch.setenv("CHIPCAL_CACHE", str(tmp_path / "cache"))
     packed = (submission / "requests.jsonl.gz").read_bytes()
@@ -403,6 +415,7 @@ def test_a_code_run_is_exported_with_what_was_written_executed_and_answered(fini
     assert "## Runs of the code interface" in card and f"| [A model](2q1c/{submission.name}) | [org/model]" in card
     assert f"| {SEED} | {row['score']:.3f} |" in card and "session.py" in card and "replies.jsonl.gz" in card
     assert f"- config_name: {submission.name}" in card
+    assert f"| libraries on the environment's side | `python {sys.version.split()[0]}, numpy " in card
 
 
 def test_an_episode_runs_at_one_level_of_guidance(finished, tmp_path):

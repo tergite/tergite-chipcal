@@ -17,7 +17,8 @@ files back; ``keep_replies`` writes them again from a request log.
 
 An episode runs at one level of guidance (``chipcal.schedule.prompt``): ``full``, the default, gives the model the
 reference material of the sandbox and the guidance sections of the prompt; ``none`` is the bare interface.
-``run.json`` records the level and, for ``full``, which material it was.
+``run.json`` records the level and, for ``full``, which material it was. It also records the versions of the
+numerical libraries on both sides: ``client``, the sandbox's instrument stack, and ``libraries``, this side's.
 """
 from __future__ import annotations
 
@@ -199,6 +200,17 @@ def guidance_of(metadata: dict) -> str:
     return ((metadata or {}).get("guidance") or {}).get("level", "none")
 
 
+def libraries() -> dict:
+    """The versions of Python, NumPy and SciPy on this side: the one that simulates the chip, draws every count
+    and fits the final benchmark. ``run.json`` records them, because a replay gives the recorded numbers only with
+    a NumPy that draws the same counts from a seed (docs/schedule-protocol.md, "Logs, replay and the leaderboard")."""
+    import platform
+
+    import numpy
+    import scipy
+    return {"python": platform.python_version(), "numpy": numpy.__version__, "scipy": scipy.__version__}
+
+
 def run(tier, seed, out, *, client, temperature=.7, max_turns=None, resume=True, sandbox=None, limits=None,
         history_chars=HISTORY_CHARS, guidance="full", save_measurements=True) -> dict:
     """One episode of the code interface on chip ``seed``; returns the transcript (``transcript.json``).
@@ -232,7 +244,8 @@ def run(tier, seed, out, *, client, temperature=.7, max_turns=None, resume=True,
     metadata = dict(tier=tier.name, seed=int(seed), split=tiers.split_of(seed), generator=tiers.GENERATOR_VERSION,
                     interface="schedule", temperature=temperature, started=time.time(), status="running",
                     resumed=bool(previous), segments=int((previous or {}).get("segments", 0)) + 1,
-                    sandbox=provider.name, client=sandboxmod.pins(), guidance=material, measurements=keeping,
+                    sandbox=provider.name, client=sandboxmod.pins(), libraries=libraries(), guidance=material,
+                    measurements=keeping,
                     limits=dict(cpu_s=limits.cpu_s, wall_s=limits.wall_s, memory_bytes=limits.memory_bytes,
                                 output_chars=limits.output_chars))
     atomic_json(out / "run.json", metadata)

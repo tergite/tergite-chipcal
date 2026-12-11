@@ -337,7 +337,22 @@ def verify(folder: Path, chips: int) -> list[str]:
               f"recomputed {got:.6f} {'ok' if ok else 'MISMATCH'}", flush=True)
         if not ok:
             problems.append(f"chip {r['seed']}: recorded {r['score']} but the episode scores {got}")
+    if problems and library_note(meta):
+        print(library_note(meta), flush=True)
     return problems
+
+
+def library_note(meta: dict) -> str | None:
+    """A line for a verification that failed on a machine whose NumPy is not the entry's. NumPy 2.5.0 corrected its
+    binomial sampler: releases before and after it draw other counts from the same seed in a small share of the
+    draws, and the final benchmark is made of such draws (docs/schedule-protocol.md). None when the entry did not
+    record its libraries or this NumPy is the same."""
+    ran = (meta.get("settings") or {}).get("libraries")
+    if not isinstance(ran, dict) or not ran.get("numpy") or ran["numpy"] == np.__version__:
+        return None
+    return (f"note: the entry's episodes ran with NumPy {ran['numpy']}, this is NumPy {np.__version__}. Releases before "
+            "and after 2.5.0 draw other counts from the same seed in a small share of the draws; that alone can move "
+            "a score. Verify with the entry's NumPy before reading a mismatch as a wrong score.")
 
 
 def rank_key(entry: tuple[dict, dict, str]):
@@ -591,13 +606,20 @@ def new(args) -> None:
     levels = sorted({r.get("guidance", "none") for r in rows}) if args.interface == "schedule" else []
     if len(levels) > 1:
         raise SystemExit(f"the episodes in {src} ran at different levels of guidance ({', '.join(levels)}); an entry has one")
+    settings = json.loads(args.settings)
+    if args.interface == "schedule":
+        # What drew the counts and fitted the scores, when every episode recorded the same (run.json, "libraries").
+        ran = [(json.loads(path.read_text()) if path.exists() else {}).get("libraries")
+               for path in (src / "episodes" / f"{r['tier']}-{r['seed']}-{r['sample']}" / "run.json" for r in rows)]
+        if ran[0] and all(libraries == ran[0] for libraries in ran):
+            settings.setdefault("libraries", ran[0])
     out.mkdir(parents=True, exist_ok=False)
     meta = {"name": args.name, "kind": args.kind, "track": args.track, "tier": tier, "benchmark": splits.VERSION,
             "chipcal_version": args.chipcal_version, "date": out.name[:10], "submitter": args.submitter,
             **({"model": args.model} if args.kind == "model" else {"policy": rows[0]["policy"]}),
             **({"prompt_addendum_sha256": args.prompt_sha256} if args.prompt_sha256 else {}),
             **({"interface": "schedule", "guidance": levels[0]} if args.interface == "schedule" else {}),
-            "settings": json.loads(args.settings), "notes": args.notes, "link": args.link}
+            "settings": settings, "notes": args.notes, "link": args.link}
     (out / "meta.json").write_text(json.dumps(meta, indent=2) + "\n")
     (out / "episodes.jsonl").write_text("".join(json.dumps(r) + "\n" for r in sorted(rows, key=lambda r: (r["seed"], r["sample"]))))
     if args.interface == "schedule":

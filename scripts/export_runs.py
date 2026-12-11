@@ -191,8 +191,12 @@ def measure(submission: Path, out: Path, index: int | None = None) -> list[str]:
 
 def _fmt_settings(settings: dict) -> str:
     names = {"temperature": "temperature", "thinking_tokens": "thinking budget (tokens)", "visual": "plots shown",
-             "model_revision": "model revision", "serving": "serving"}
-    return "\n".join(f"| {names.get(k, k)} | `{v}` |" for k, v in settings.items())
+             "model_revision": "model revision", "serving": "serving", "top_p": "top-p", "top_k": "top-k",
+             "code_tokens": "reply after the thinking (tokens)", "libraries": "libraries on the environment's side"}
+
+    def shown(value):
+        return ", ".join(f"{k} {v}" for k, v in value.items()) if isinstance(value, dict) else value
+    return "\n".join(f"| {names.get(k, k)} | `{shown(v)}` |" for k, v in settings.items())
 
 
 def card(out: Path) -> str:
