@@ -26,7 +26,8 @@ python scripts/leaderboard.py new --from results/my-model --kind model --model <
 
 This writes `meta.json`, `episodes.jsonl` (the evaluation rows) and `actions.jsonl` (every episode's actions, from
 the transcripts under `results/my-model/episodes/`). Transcripts with the model's reasoning are welcome but not
-required: link them in `meta.json` (`link`).
+required: link them in `meta.json` (`link`). `meta.json` declares the tergite-chipcal version you have installed,
+the release the check on your pull request installs to replay the entry; `--chipcal-version` states another.
 
 ## 3. Check it and open a pull request
 

@@ -376,6 +376,8 @@ def test_a_code_run_is_exported_with_what_was_written_executed_and_answered(fini
     leaderboard.main()
     submission = tmp_path / "2026-12-10-a-model-code"
     assert leaderboard.validate(submission) == []
+    # Without --chipcal-version the entry declares the installed release, which a replay of it installs.
+    assert json.loads((submission / "meta.json").read_text())["chipcal_version"] == leaderboard.installed_version()
     # The entry takes over what the episodes recorded about the libraries that drew their counts.
     assert json.loads((submission / "meta.json").read_text())["settings"] == {"temperature": 1.0, "libraries": runner.libraries()}
     # The entry may hold a pointer in place of its request log; the dataset holds the log either way.

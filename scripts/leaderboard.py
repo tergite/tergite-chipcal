@@ -37,6 +37,7 @@ import random
 import re
 import shutil
 import sys
+from importlib import metadata
 from pathlib import Path
 
 import numpy as np
@@ -595,9 +596,22 @@ def outputs() -> dict[Path, str]:
     return files
 
 
+def installed_version() -> str:
+    """The tergite-chipcal version a new entry declares: the installed one, which ran its episodes, or without an
+    installed distribution the version of this checkout. The check on a pull request replays the entry under it."""
+    try:
+        return metadata.version("tergite-chipcal")
+    except metadata.PackageNotFoundError:
+        found = re.search(r'^version = "([^"]+)"', (ROOT / "pyproject.toml").read_text(), re.M)
+        if not found:
+            raise SystemExit("cannot tell which tergite-chipcal ran the episodes: pass --chipcal-version") from None
+        return found.group(1)
+
+
 def new(args) -> None:
     """A submission folder from a scripts/evaluate.py results directory."""
     src, out = Path(args.source), Path(args.out)
+    version = args.chipcal_version or installed_version()
     rows = [r for f in sorted(src.glob("*.jsonl")) for r in map(json.loads, filter(str.strip, f.read_text().splitlines()))
             if "score" in r]
     if not rows:
@@ -615,7 +629,7 @@ def new(args) -> None:
             settings.setdefault("libraries", ran[0])
     out.mkdir(parents=True, exist_ok=False)
     meta = {"name": args.name, "kind": args.kind, "track": args.track, "tier": tier, "benchmark": splits.VERSION,
-            "chipcal_version": args.chipcal_version, "date": out.name[:10], "submitter": args.submitter,
+            "chipcal_version": version, "date": out.name[:10], "submitter": args.submitter,
             **({"model": args.model} if args.kind == "model" else {"policy": rows[0]["policy"]}),
             **({"prompt_addendum_sha256": args.prompt_sha256} if args.prompt_sha256 else {}),
             **({"interface": "schedule", "guidance": levels[0]} if args.interface == "schedule" else {}),
@@ -644,7 +658,8 @@ def new(args) -> None:
             actions = [turn["action"] for turn in json.loads(transcript.read_text())["turns"]]
             lines.append(json.dumps({"seed": r["seed"], "sample": r["sample"], "actions": actions}) + "\n")
         (out / "actions.jsonl").write_text("".join(lines))
-    print(f"wrote {out}; check meta.json, then run validate, verify and render")
+    print(f"wrote {out} (tergite-chipcal {version}, the release a replay of the entry installs); "
+          "check meta.json, then run validate, verify and render")
 
 
 def main():
@@ -659,7 +674,8 @@ def main():
     n.add_argument("--track", choices=list(TRACKS), required=True)
     n.add_argument("--interface", choices=INTERFACES, default="json", help="schedule: a code-interface run (requests.jsonl.gz)")
     n.add_argument("--submitter", required=True)
-    n.add_argument("--chipcal-version", default="0.1.0")
+    n.add_argument("--chipcal-version", help="the tergite-chipcal release the episodes ran with, which the check on a "
+                   "pull request installs to replay the entry (default: the installed one)")
     n.add_argument("--prompt-sha256", help="sha256 of the --prompt-addendum file (guided track)")
     n.add_argument("--settings", default="{}", help='JSON, e.g. {"temperature": 0.7, "thinking_tokens": 4096}')
     n.add_argument("--notes", default="")
