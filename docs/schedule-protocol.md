@@ -11,7 +11,8 @@ program says.
 - It runs on tier **2q1c** only.
 - It is a separate track. The JSON interface, its leaderboard entries and their verification are unchanged.
 
-> **Status: experimental.** No result on this track has been published yet. The physics is the simulator's
+> **Status: experimental.** The board of this track has one entry, a language model at guidance `full`
+> ([LEADERBOARD.md](../LEADERBOARD.md)). The physics is the simulator's
 > ([physics.md](physics.md)); the idealisations that are specific to this interface are listed
 > [below](#idealisations).
 
@@ -99,11 +100,23 @@ returns nothing else: no state labels, no fits, no plots. The other calls are `l
 `lab.commit`, `lab.benchmark` (the environment's own interleaved RB of the committed gate), `lab.state` and
 `lab.stop`. The full text the model is given is `chipcal.schedule.prompt.system_prompt()`.
 
+A commit can unset values committed before it, as on the JSON interface. A gate's settings are committed in four
+steps: `parking_current`; `cz_pulse_frequency` and `cz_pulse_amplitude`; `cz_pulse_duration`; the two local
+phases. A commit unsets every setting of a later step, also when it repeats the committed value (a
+`parking_current` only when its value changes), and a frequency that changes unsets the qubit's later transitions.
+A gate that lacks one of its first four settings scores 0. The JSON interface names what a commit unset in the
+observation that follows it. Here the reply to a commit names the value it committed and not what it unset, and
+the prompt states the rule for frequencies and not for a gate's settings: the code sees what is still committed in
+`lab.state()`.
+
 What can go wrong on the model's side costs that turn and nothing else: a reply without code, a syntax error, an
 exception, code that runs past a limit or kills its interpreter (the interpreter is then replaced by an empty one
 and the model is told). An exception is printed as Python prints it, from the code's own first line on and with
-the exceptions that led to it. The episode ends as on the JSON interface: `lab.stop()`, the reply cap or the lab-time
-budget, always in a scored stop. If the sandbox cannot be restarted, the chip is scored as it stands.
+the exceptions that led to it. The episode ends as on the JSON interface, with `lab.stop()`, at the reply cap or
+when the lab-time budget runs out, and also with the last request the episode's request cap allows (four requests
+per allowed reply, 600 by default); always in a scored stop. The prompt gives the size of that cap and names the
+first three as the ways an episode ends; the status line after every reply counts the requests. If the sandbox
+cannot be restarted, the chip is scored as it stands.
 
 ## Guidance
 
@@ -187,7 +200,9 @@ The boundary is the operating system's. Nothing filters, parses or restricts the
   starts its assembler through it) and the client file, plus an empty scratch directory; at guidance `full` also
   the reference material. No home directory, no repository, and no `/proc`: its mount table would name the host
   directories those trees are bound from. Memory and file size are limited per process, CPU time over the whole
-  process tree.
+  process tree. The shared libraries are the host's own, so code that lists them prints the names and versions
+  of the software installed on the machine that runs the sandbox, and a transcript keeps what the code printed.
+  Read transcripts before publishing them, or use docker, where the tree is the image's.
 - **docker:** no network, read-only root, in-memory scratch space, every capability dropped, one CPU, a memory
   limit for the container and a data-size limit per process. The image holds Python, the pinned packages, the
   client file and the reference material, so a container has no mount from the host; at guidance `none` an empty
@@ -427,8 +442,24 @@ its op and the reason it was given, `{"op": "run", "refused": true, "error": "..
 for a request that could not be read. `chipcal.schedule.runner.replay_score` gives the score again from the log,
 with no model, no sandbox and none of the model's code; a marked request is refused again for the reason on
 record, so a replay answers every request as the lab did. The file is the same bytes for the same episode on the
-same machine. Another machine, or another build of the numerical libraries, rounds differently: the replay of a
-133-reply model episode on a second machine gave its score to 2e-11. `verify` compares scores to 1e-6.
+same machine.
+
+Another machine with the same libraries rounds differently in the last digits. The 100 episodes of the first entry ran
+on one machine and were replayed on a second with the same versions of Python, NumPy and SciPy: every score came back
+within 1.8e-10, every lab time exactly, the numbers in the replies to the 4078 benchmarks the model had asked for
+within 8.9e-10, and the values of the 9243 runs within 5.4e-13 (3652 of the files byte for byte). `verify` compares
+scores to 1e-6.
+
+Another NumPy can draw other counts. Every count is drawn with NumPy's binomial and multinomial samplers, and NumPy
+2.5.0 corrected the binomial one ([release notes](https://numpy.org/doc/2.5/release/2.5.0-notes.html)): from the same
+seed, releases before and after it give a different count in about 3 of 1000 draws of 1000 shots. The final benchmark
+draws from a generator of its own, so what the model measured during the episode does not reach the score; the
+benchmark's own 399 draws do. With NumPy 2.4.6, 1 of the 100 final scores of that entry differs from the record by
+more than 1e-6 (by 0.0055); the entry ran with NumPy 2.5.5. Inside the 24 episodes that were replayed in full with
+2.4.6, the reply to 16 of the 1160 benchmarks the model had asked for differs (a fitted fidelity by up to 0.0028), and
+5 of 2341 runs returned other counts. So `run.json` records the versions of Python, NumPy and SciPy on the
+environment's side (`libraries`), `leaderboard.py new` copies them into the entry's settings, and `verify` says so
+when a score differs under another NumPy.
 
 The logs of the first entry on the board were written before the mark held the reason. They replay to the
 recorded scores and counters; a replay answers their refused requests with one fixed sentence, and the reasons
@@ -496,6 +527,8 @@ reply line: four frozen 2q1c chips, 109 measurements, one thread on one performa
 - **A turn can hold several requests** (up to 32). The reply cap counts replies, a separate cap counts requests,
   and lab time is charged per request. With realism on, the agent's latency passes once per turn, not once per
   request.
+- **A commit's reply does not say what it unset.** The JSON interface lists the settings a commit unset in the
+  next observation. Here the code reads `lab.state()` to see what is still committed ([A turn](#a-turn)).
 - **One readout LO per qubit.** The JSON interface has one per feedline.
 - **`commit_frequency` is accepted on the same evidence**: the environment's own analysis of the last scan of that
   transition must have resolved a line within one point spacing of the value. The agent does not see that

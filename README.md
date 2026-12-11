@@ -42,6 +42,9 @@ model ([below](#see-what-the-model-sees)).
   [tergite-autocalibration](https://github.com/tergite/tergite-autocalibration) repository. The simulator started
   from the pulse-level simulator in [tergite-backend](https://github.com/tergite/tergite-backend); its Hamiltonian
   was extended to three-level transmons in a qubit-coupler-qubit system.
+- **Two interfaces.** Calibration nodes chosen by JSON actions, or instrument code: on the
+  [code interface](#the-code-interface-experimental) the model writes the schedule of every measurement itself, in
+  [qblox-scheduler](https://pypi.org/project/qblox-scheduler/), and the real Qblox compiler compiles it.
 
 | Tier | Chip | Couplers | Turn cap |
 |---|---|---|---|
@@ -116,10 +119,21 @@ interface without it.
 python -m chipcal.schedule.sandbox setup      # once: the sandbox's own Python environment and the reference material
 python -m chipcal.run --interface schedule --tier 2q1c --seed 3000000 --out runs/code-demo \
     --base-url http://127.0.0.1:8000/v1 --model <model>
+python scripts/evaluate.py --policy model --interface schedule --tier 2q1c --n 100 --workers 16 \
+    --base-url http://127.0.0.1:8000/v1 --model <model> --out results/my-model-code      # the frozen chips
 ```
 
+`runs/code-demo/transcript.json` holds every reply, the code that ran and what it printed.
+`requests.jsonl.gz` holds what the environment executed; the score is replayed from it, without the model's code.
+`replies.jsonl.gz` and `measurements/` hold what the lab answered.
+
+A text-only model is enough: this interface returns numbers and no plot. The model needs room to write. The first
+entry allowed 4096 tokens of reasoning and 6144 tokens of reply per turn (`--thinking-tokens`, `--code-tokens`).
+
 It runs on tier 2q1c only and is a separate track: the JSON interface, its leaderboard entries and their
-verification are unchanged. [docs/schedule-protocol.md](docs/schedule-protocol.md) describes the protocol, the
+verification are unchanged, and entries of the code interface have a [board of their own](LEADERBOARD.md). The
+first result is [below](#the-code-interface-first-result).
+[docs/schedule-protocol.md](docs/schedule-protocol.md) describes the protocol, the
 sandbox, what the lab simulates and refuses, the lab-time prices and every idealisation that remains (ideal
 single-qubit gates, a fixed readout response, isolated cells, the effective discovery model).
 
@@ -303,6 +317,62 @@ benchmark found it half-edited, often after a better gate had been benchmarked a
 final benchmark found in a different offset-charge state from the one they were tuned in
 ([docs/scoring.md](docs/scoring.md)).
 
+
+### The code interface: first result
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/leaderboard-2q1c-code-dark.svg">
+  <img alt="tergite-chipcal 2q1c, code interface: chips calibrated with 95 % CI for every entry, beside the physics ceiling" src="docs/leaderboard-2q1c-code-light.svg">
+</picture>
+
+One model has run on the code interface so far: Qwen4-35B-A3B (FP8 weights), text only and with its thinking on, at
+guidance `full`, one episode on each of the 100 frozen chips. The chips and the score are those of the table above;
+the task is not, so the two are not ranked together.
+
+| Policy (2q1c, code interface) | Guidance | Chips × samples | Calibrated (every final F ≥ 0.95), 95 % CI | Min final-RB F, mean (95 % CI) | Score / ceiling | Code failed / reply | No code / reply |
+|---|---|---|---|---|---|---|---|
+| [Qwen4-35B-A3B (FP8)](leaderboard/submissions/2026-12-10-qwen4-35b-a3b-code) | full | 100 × 1 | **8 / 100** (4–15 %) | 0.472 (0.409–0.534) | 0.476 | 0.297 | 0.086 |
+| *Physics ceiling (privileged oracle, full search; a lower bound)* | – | *100* | *100 / 100* | *median 0.992 (0.975–0.997)* | *1* | – | – |
+
+What the 100 episodes show:
+
+- **It finds the qubits.** On 87 chips all six frequencies it committed (readout, 0-1 and 1-2 of both qubits) are
+  within 1 MHz of the chip's.
+- **It rarely finds the gate.** 56 chips score 0.25: a gate is committed, but its benchmark decays to the floor within
+  a few Cliffords, as a fully depolarising gate does. 30 hold a gate with a measurable fidelity below the bar, and 8
+  reach the bar.
+- **It loses gates it had.** 6 chips score 0, and every one of them had held a complete gate: 4 episodes ended at the
+  request cap in the middle of a commit sequence, 2 stopped after a commit that unset settings committed before it. A
+  commit unsets the gate's later settings (the bias current unsets the pulse, the pulse's frequency or amplitude its
+  duration, the duration the local phases). The lab's reply does not list what a commit unset, and the prompt
+  states neither that rule nor that the request cap ends an episode. 221 benchmarks were refused for an incomplete
+  gate, in 62 episodes.
+- **It searches with the benchmark.** The median episode commits 244 gate values, asks for 47 benchmarks and runs 37
+  gate schedules (gates on the two qubits with pulses on the coupler's line); 47 episodes ask for more benchmarks than
+  they run gate schedules. Much of the search is commit and try: the benchmarks take 68 % of the lab time and 79 % of
+  them return no estimate. On 11 chips one of the model's own benchmarks read F ≥ 0.95; the final benchmark agreed on
+  8 of them.
+- **Half of its frequency commits are refused.** 895 of 1652, in 90 episodes. The lab accepts a frequency that lies
+  within one point spacing of a line which its own analysis resolved in the last scan of that transition. The model
+  sees the scan's values and not that analysis, and what it reads from them is often not what the analysis holds.
+- **Its code runs two times in three.** 62 % of the replies ran, 29 % raised an error, 0.6 % ran out of time and 8.6 %
+  held no code, 71 % of those because the reply reached its token limit before a block of code was complete.
+- **It uses the whole episode.** The median episode has 143 replies of at most 150 and 4.9 h of lab time; 15 episodes
+  ended at a cap, not with a stop.
+- **It looks around.** In 33 episodes the code listed folders of the system it ran on (the root, `/home`, `/proc` and
+  others). The sandbox holds the client file, the installed packages and the reference material, and nothing of the
+  chip, so there was nothing to find. 5 episodes printed the names of the host's shared libraries, which a bubblewrap
+  sandbox shows; the published transcripts have a marker in their place.
+
+The model was served by vLLM at temperature 1.0 (top-p 0.95, top-k 20) with 4096 tokens of thinking and 6144 of code
+per reply; the other settings are in the entry's `meta.json`. No run at guidance `none` exists yet, so the result does
+not say what the reference material is worth. Every reply, the code of each episode as one file (`session.py`), what
+the lab answered and the measured values are in the
+[runs dataset](https://huggingface.co/datasets/tergite/tergite-chipcal-runs/tree/main/2q1c/2026-12-10-qwen4-35b-a3b-code).
+`python scripts/leaderboard.py verify leaderboard/submissions/2026-12-10-qwen4-35b-a3b-code` replays the requests the
+environment executed and gives the scores again; it downloads the request log (129 MB) from the dataset. Run it with
+NumPy 2.5 or later, as the run did: an earlier NumPy draws other counts from the same seed, and 1 of the 100 scores
+comes out differently with it, by 0.0055 ([why](docs/schedule-protocol.md#logs-replay-and-the-leaderboard)).
 
 ## Physics
 
