@@ -1,0 +1,30 @@
+{
+  "name": "Qwen4-35B-A3B (FP8)",
+  "kind": "model",
+  "track": "raw",
+  "tier": "2q1c",
+  "benchmark": "v0.2",
+  "chipcal_version": "0.3.0",
+  "date": "2026-12-10",
+  "submitter": "tergite-chipcal maintainers",
+  "model": "Qwen/Qwen4-35B-A3B-FP8",
+  "interface": "schedule",
+  "guidance": "full",
+  "settings": {
+    "temperature": 1.0,
+    "top_p": 0.95,
+    "top_k": 20,
+    "thinking_tokens": 4096,
+    "code_tokens": 6144,
+    "visual": false,
+    "model_revision": "96ea0a8503cae69ab63ba4710bce595e50d2998e",
+    "serving": "vLLM pre-release build f247de72 (image vllm/vllm-openai:qwen4), reasoning parser qwen4, FP8 weights, NVFP4 key/value cache, MTP speculative decoding (3 tokens), language model only",
+    "libraries": {
+      "python": "3.12.12",
+      "numpy": "2.5.5",
+      "scipy": "1.18.1"
+    }
+  },
+  "notes": "All 100 frozen 2q1c test chips, one episode each, on the code interface (qblox-scheduler 1.1.1 schedules, compiled in the sandbox) with guidance full, text only, thinking on. Two jobs shared the chips by a rule fixed before any chip finished (chips 1 to 50 of the frozen list in one, 51 to 100 in the other); no episode was resumed. The environment's side ran Python 3.12.12, NumPy 2.5.5 and SciPy 1.18.1: a replay gives the recorded numbers with NumPy 2.5 or later, because earlier releases draw other counts from the same seed in a small share of the draws. The request log of every episode is in the dataset linked here; it was written before the log kept the reason of a refused request, and a replay answers those requests with one fixed sentence. In this run the lab's reply to a commit did not list the gate settings the commit unset, and the prompt stated neither that rule nor that the request cap ends an episode. 6 episodes ended with an incomplete gate (score 0) after they had held a complete one. In the published transcripts the coupler label of one reference note reads qA_qB, and the listings of the host's library folders that 5 episodes printed are replaced by a marker; scores and request logs are untouched.",
+  "link": "https://huggingface.co/datasets/tergite/tergite-chipcal-runs/tree/main/2q1c/2026-12-10-qwen4-35b-a3b-code"
+}

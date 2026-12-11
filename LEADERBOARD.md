@@ -23,6 +23,18 @@ Partial entries (not every frozen chip; not ranked):
 | – | [Qwen3.8-27B (pilot)](leaderboard/submissions/2026-10-23-qwen3.8-27b-pilot) | raw | 10 × 1 | **0 / 10** (0–28 %) | 0.315 (0.250–0.445) | 0.318 | 0.049 | 0.006 | actions, replayable | 2026-10-23 |
 | – | [NVIDIA Ising Calibration 1.5 (31B)](leaderboard/submissions/2026-10-29-ising-calibration-1.5) (score pending: the model produced no reasoning tokens) | raw | 10 × 1 | **0 / 10** (0–28 %) | 0.000 (0.000–0.000) | 0.000 | 0.058 | 0.000 | actions, replayable | 2026-10-29 |
 
+## 2q1c, code interface (100 frozen chips, benchmark v0.2)
+
+The same chips and the same score, another task: the model writes qblox-scheduler code, a sandbox compiles
+it and the simulator plays it ([docs/schedule-protocol.md](docs/schedule-protocol.md)); no calibration node
+is given. Guidance **full**: reference material to read in the sandbox and guidance in the prompt;
+**none**: the bare interface. These entries are ranked among themselves.
+
+| # | Entry | Guidance | Chips × samples | Calibrated (every final F ≥ 0.95), 95 % CI | Min final-RB F, mean (95 % CI) | Score / ceiling | Code failed / reply | No code / reply | Refused requests / reply | Evidence | Date |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | [Qwen4-35B-A3B (FP8)](leaderboard/submissions/2026-12-10-qwen4-35b-a3b-code) | full | 100 × 1 | **8 / 100** (4–15 %) | 0.472 (0.409–0.534) | 0.476 | 0.297 | 0.086 | 0.161 | schedules, replayable | 2026-12-10 |
+| – | *Physics ceiling (privileged oracle, a lower bound)* | – | 100 | *100 / 100* | *median 0.992 (0.975–0.997)* | *1* | – | – | – | – | – |
+
 Ranked by calibration rate (the fraction of chips whose every final gate reaches F ≥ 0.95), then by the mean score. Rates carry 95 % Wilson intervals, means 95 % bootstrap intervals.
 
 Tracks: **raw**: task description only; **guided**: with a strategy prompt, identified by its sha256; **baseline**: code baseline, no model.
